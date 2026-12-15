@@ -656,6 +656,20 @@ def grab_frame(path: Path, t: float, width: int, height: int) -> NDArray[np.uint
     return np.frombuffer(result.stdout[:size], dtype=np.uint8).reshape(height, width, 3)
 
 
+def gray_frames(path: Path, start: float, duration: float, fps: float, size: int
+                ) -> NDArray[np.uint8]:
+    """Grey frames of part of the video, `fps` per second, squeezed to size x size: for
+    measuring camera shake. Shape (frames, size, size)."""
+    cmd = [
+        _require("ffmpeg"), "-hide_banner", "-loglevel", "error", "-ss", f"{max(0.0, start):.3f}",
+        "-t", f"{duration:.3f}", "-i", str(path),
+        "-vf", f"fps={fps:g},scale={size}:{size},format=gray", "-f", "rawvideo", "-",
+    ]
+    data = _media_bytes(cmd, f"frames of {path.name}")
+    count = len(data) // (size * size)
+    return np.frombuffer(data[:count * size * size], dtype=np.uint8).reshape(count, size, size)
+
+
 def proxy_still(path: Path, t: float, height: int) -> bytes:
     """A JPEG of the video at `t` seconds, `height` pixels high, for a vision model."""
     cmd = [

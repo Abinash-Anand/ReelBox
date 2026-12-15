@@ -12,7 +12,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
 
-from reelbox import evaluate, proofread
+from reelbox import evaluate, proofread, shots
 from reelbox.config import job_style, load_clip_set, load_style
 from reelbox.contracts import (
     CachedPick,
@@ -22,6 +22,7 @@ from reelbox.contracts import (
     JobFraming,
     JobStatus,
     PacingStyle,
+    Shots,
     StageError,
     StageRecord,
     StoryPick,
@@ -74,6 +75,11 @@ def make_proofreader(style: Style) -> LLMClient | None:
     return LLMClient.from_env(style.llm)
 
 
+def make_vision(style: Style) -> LLMClient | None:
+    """The client that rates and describes clips (tests replace it separately)."""
+    return LLMClient.from_env(style.llm)
+
+
 # A stage does its work and returns warnings to show the user.
 StageFn = Callable[[Job, StageContext], list[str]]
 
@@ -123,13 +129,23 @@ def _stage_plan(job: Job, ctx: StageContext) -> list[str]:
     folder = ctx.folder(job)
     transcript = _load(folder, transcribe.TRANSCRIPT_FILE, Transcript, "transcribe")
     bounds = clip_bounds(job.sources)
-    scenes = plan.find_scenes(transcript, bounds, ctx.style.pacing)
+    seen: Shots | None = None
+    notes: list[str] = []
+    if ctx.style.shots.enabled:
+        seen, notes = shots.measure_shots(
+            folder, [Path(c.path) for c in job.sources], bounds, transcript, ctx.style,
+            make_vision(ctx.style) if ctx.style.shots.vision else None, ctx.refresh_llm)
+        save_artifact(folder, shots.SHOTS_FILE, seen)
+    scenes = plan.find_scenes(transcript, bounds, ctx.style.pacing, seen,
+                              ctx.style.shots.center_weight)
     pacing = plan.speech_pacing(ctx.style.pacing, scenes)  # leaves the scenes their minimum
     speech: plan.PlanResult | None = None
-    notes: list[str] = []
+    looks = shots.looks_by_clip(seen)
     if transcript.words:
         if ctx.style.llm.enabled:
-            speech, notes = _story_plan(folder, transcript, ctx, pacing, job.brief)
+            speech, told = _story_plan(folder, transcript, ctx, pacing, job.brief,
+                                       shots.clip_notes(seen))
+            notes += told
         if speech is None:
             speech = plan.plan_edit(transcript, pacing, ctx.style.captions)
     target = ctx.style.pacing.max_length_s
@@ -137,16 +153,17 @@ def _stage_plan(job: Job, ctx: StageContext) -> list[str]:
     for _ in range(LENGTH_PASSES):  # transitions overlap pieces: scenes fill what they take
         full = ctx.style.pacing.model_copy(update={"max_length_s": budget})
         result = plan.with_scenes(speech, scenes, bounds, transcript, full,
-                                  ctx.style.captions.min_duration_s)
+                                  ctx.style.captions.min_duration_s, looks)
         held = plan.hold_short_captions(result.plan, transcript, bounds,
                                         ctx.style.captions.min_duration_s)
         edit = plan.with_look(held, bounds, ctx.style.transitions, ctx.style.graphics,
                               ctx.style.captions.min_duration_s)
         planned = sum(s.duration for s in edit.segments)
-        seen = output_duration(edit.segments, overlaps(edit.segments, edit.transitions, bounds))
-        if planned < budget - LENGTH_SLACK_S or seen >= target - LENGTH_SLACK_S:
+        played = output_duration(edit.segments,
+                                 overlaps(edit.segments, edit.transitions, bounds))
+        if planned < budget - LENGTH_SLACK_S or played >= target - LENGTH_SLACK_S:
             break  # all the material is in, or the Reel is as long as asked
-        budget += target - seen
+        budget += target - played
     edit = plan.with_word_times(edit, transcript)
     save_artifact(folder, plan.PLAN_FILE, edit)
     return notes + result.warnings
@@ -158,7 +175,7 @@ LENGTH_SLACK_S = 0.3
 
 def _story_plan(
     folder: Path, transcript: Transcript, ctx: StageContext, pacing: PacingStyle,
-    brief: str | None = None,
+    brief: str | None = None, clip_notes: list[str] | None = None,
 ) -> tuple[plan.PlanResult | None, list[str]]:
     """Ask the LLM for the hook and story (or reuse its cached answer).
 
@@ -168,7 +185,7 @@ def _story_plan(
     sentences = plan.split_sentences(transcript.words)
     if len(sentences) < 2:
         return None, []  # nothing to choose between
-    system, user = plan.story_prompt(transcript, sentences, pacing, brief)
+    system, user = plan.story_prompt(transcript, sentences, pacing, brief, clip_notes)
     model = style.llm.plan_model
     digest = hashlib.sha256("\0".join([model, system, user]).encode()).hexdigest()
     pick: StoryPick | None = None

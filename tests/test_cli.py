@@ -19,6 +19,7 @@ def fake_whisper(monkeypatch: pytest.MonkeyPatch) -> FakeTranscriber:
     monkeypatch.setattr(cli, "make_face_detector", lambda style: None)
     monkeypatch.setattr(cli, "make_llm", lambda style: None)  # never call a real API
     monkeypatch.setattr(cli, "make_proofreader", lambda style: None)
+    monkeypatch.setattr(cli, "make_vision", lambda style: None)
     return fake
 
 

@@ -49,6 +49,7 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 21. Moods `serene`, `crisp`, `calm`, `playful` (`--mood`); `--title "..."` adds a title card (the job keeps it; `rerun --title ""` removes it). Only one caption is on screen at a time, and no caption stays up across a jump (another clip, a scene, the hook's end). Playful accents: at most `graphics.accents_per_min` in any minute, spaced evenly.
 22. `--length <s>` (5–180) on run/rerun/watch sets the Reel's length limit as seen (transition overlaps counted); `--brief "..."` goes to the story model with the transcript. A job keeps both; `rerun --length 0` / `--brief ""` clear them.
 23. A mood's `grade:` colours the picture but never the captions or graphics; transitions `zoom`, `whip` and `blur` keep audio and captions in sync like crossfades; with speech, pieces of one Reel are brought within `render.level_match_max_db` of their median level.
+24. With `shots.enabled`, a speechless clip keeps its steadiest stretch (measured camera shake), GWDG's per-clip look score decides which scenes shorten or drop first, and its clip descriptions reach the story model; with no API key or a GWDG error the Reel is still made (equal weights, one warning). `reelbox eval` checks `face_in_frame` on Reels framed on a face.
 
 ## Decisions
 | Decision | Why | Date |

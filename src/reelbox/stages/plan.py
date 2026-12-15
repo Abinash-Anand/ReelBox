@@ -18,6 +18,7 @@ from reelbox.contracts import (
     GraphicsStyle,
     PacingStyle,
     Segment,
+    Shots,
     StageError,
     StoryPick,
     Transcript,
@@ -25,6 +26,7 @@ from reelbox.contracts import (
     TransitionStyle,
     Word,
 )
+from reelbox.shots import best_start
 from reelbox.timeline import (
     Bounds,
     clip_at,
@@ -319,14 +321,18 @@ def split_sentences(words: list[Word]) -> list[list[int]]:
 
 def story_prompt(
     transcript: Transcript, sentences: list[list[int]], pacing: PacingStyle,
-    brief: str | None = None,
+    brief: str | None = None, clip_notes: list[str] | None = None,
 ) -> tuple[str, str]:
-    """System and user messages asking for a StoryPick, with the creator's brief if any."""
+    """System and user messages asking for a StoryPick, with the creator's brief and what
+    the clips show, if known."""
     fillers = set(find_fillers(transcript, pacing))
     words = transcript.words
     lines = [f"Language: {transcript.language}"]
     if brief:
         lines.append(f"Creator's brief: {brief}")
+    if clip_notes:
+        lines.append("What the clips show, in order:")
+        lines += clip_notes
     lines.append("Sentences:")
     for n, sent in enumerate(sentences):
         kept = [i for i in sent if i not in fillers]
@@ -450,6 +456,9 @@ def plan_story(
 _EPS = 1e-6
 
 
+LOOK_TOP = 10.0  # GWDG's look scale is 0-10; an unrated clip counts as the middle
+
+
 def _window(start: float, end: float, keep: float, anchor: str) -> Segment:
     """A `keep`-second scene inside [start, end], held against `anchor` (start/end/middle)."""
     if anchor == "end":
@@ -460,18 +469,26 @@ def _window(start: float, end: float, keep: float, anchor: str) -> Segment:
     return Segment(start=mid - keep / 2, end=mid + keep / 2, kind="scene")
 
 
-def find_scenes(transcript: Transcript, bounds: Bounds, pacing: PacingStyle) -> list[Segment]:
-    """Speechless stretches to keep. A clip without speech gives its middle (a clip shorter
-    than scene_min_s is kept whole); with `clip_edges`, so do the stretches before and after
-    the speech in each clip, next to the speech."""
+def find_scenes(
+    transcript: Transcript, bounds: Bounds, pacing: PacingStyle, shots: Shots | None = None,
+    center_weight: float = 0.0,
+) -> list[Segment]:
+    """Speechless stretches to keep. A clip without speech gives its steadiest stretch when
+    `shots` has its shake, else its middle (a clip shorter than scene_min_s is kept whole);
+    with `clip_edges`, so do the stretches before and after the speech in each clip, next to
+    the speech."""
     words = transcript.words
+    shaky = {c.clip: c.samples for c in shots.clips} if shots is not None else {}
     scenes: list[Segment] = []
-    for start, end in bounds:
+    for k, (start, end) in enumerate(bounds):
         inside = [w for w in words if start - _EPS <= w.start < end]
         if not inside:
             keep = min(end - start, pacing.scene_max_s)
             if keep >= MIN_SEGMENT_S:
-                scenes.append(_window(start, end, keep, "middle"))
+                samples = shaky.get(k, [])
+                first = best_start(start, end, keep, samples, center_weight)
+                scenes.append(Segment(start=first, end=first + keep, kind="scene") if samples
+                              else _window(start, end, keep, "middle"))
             continue
         if pacing.scenes != "clip_edges":
             continue
@@ -500,18 +517,21 @@ def _has_word(seg: Segment, words: list[Word]) -> bool:
     return any(seg.start <= (w.start + w.end) / 2 < seg.end for w in words)
 
 
-def _shrink(scenes: list[Segment], speech: list[Segment], excess: float, floor: float
-            ) -> list[Segment]:
-    """Shorten scenes evenly by `excess` seconds in total, none below `floor` seconds.
-    A scene next to speech keeps its side next to the speech."""
+def _shrink(scenes: list[Segment], speech: list[Segment], excess: float, floor: float,
+            weights: list[float] | None = None) -> list[Segment]:
+    """Shorten scenes by `excess` seconds in total, none below `floor` seconds: evenly, or in
+    proportion to `weights` (weaker shots give more). A scene next to speech keeps its side
+    next to the speech."""
     out = list(scenes)
+    weight = weights if weights is not None else [1.0] * len(out)
     for _ in range(len(out) + 1):
         room = [max(0.0, s.duration - floor) for s in out]
         if excess <= _EPS or sum(room) <= _EPS:
             break
-        share = excess / sum(1 for r in room if r > _EPS)
+        total = sum(w for w, r in zip(weight, room, strict=True) if r > _EPS)
+        planned = excess
         for i, seg in enumerate(out):
-            cut = min(room[i], share)
+            cut = min(room[i], planned * weight[i] / total) if total > 0 else 0.0
             if cut <= _EPS:
                 continue
             anchor = ("end" if any(abs(s.start - seg.end) < 0.01 for s in speech)
@@ -566,14 +586,22 @@ def _split_at_jumps(
 
 def with_scenes(
     result: PlanResult | None, scenes: list[Segment], bounds: Bounds, transcript: Transcript,
-    pacing: PacingStyle, min_caption_s: float = 0.0,
+    pacing: PacingStyle, min_caption_s: float = 0.0, looks: dict[int, float] | None = None,
 ) -> PlanResult:
     """Put the scenes into a speech plan (or make a scenes-only plan when nobody speaks).
 
     Speech is split at clip boundaries (padding that spills into the next clip is left out),
-    the hook stays first and everything else plays in source order.
+    the hook stays first and everything else plays in source order. With `looks` (GWDG's
+    0–10 per clip), weaker shots shorten more and are left out first.
     """
     words = transcript.words
+
+    def weights(kept: list[Segment]) -> list[float] | None:
+        if not looks:
+            return None
+        return [LOOK_TOP + 1 - looks.get(clip_at(bounds, sc.start), LOOK_TOP / 2)
+                for sc in kept]
+
     if result is None:
         if not scenes:
             raise StageError("There is nothing to keep: no speech and no scenes.",
@@ -581,7 +609,8 @@ def with_scenes(
         warnings: list[str] = []
         total = output_duration(scenes)
         if total > pacing.max_length_s:  # speechless clips only: even below scene_min_s
-            scenes = _shrink(scenes, [], total - pacing.max_length_s, MIN_SEGMENT_S)
+            scenes = _shrink(scenes, [], total - pacing.max_length_s, MIN_SEGMENT_S,
+                             weights(scenes))
         return PlanResult(EditPlan(segments=scenes, captions=[]), warnings)
     plan = result.plan
     speech = [s for s in split_at_clips(plan.segments, bounds, MIN_SEGMENT_S)
@@ -601,10 +630,13 @@ def with_scenes(
     total = output_duration(speech) + output_duration(kept_scenes)
     if total > pacing.max_length_s:
         kept_scenes = _shrink(kept_scenes, speech, total - pacing.max_length_s,
-                              min(pacing.scene_min_s, pacing.scene_max_s))
+                              min(pacing.scene_min_s, pacing.scene_max_s), weights(kept_scenes))
         while kept_scenes and output_duration(speech) + output_duration(kept_scenes) \
                 > pacing.max_length_s + _EPS:
-            kept_scenes.pop()
+            weak = weights(kept_scenes)  # the weakest shot goes; the last one on a tie
+            drop = (len(kept_scenes) - 1 if weak is None
+                    else max(range(len(kept_scenes)), key=lambda i: (weak[i], i)))
+            kept_scenes.pop(drop)
             warnings.append("Left out a scene to stay within the length limit.")
     body = sorted(speech[head:] + kept_scenes, key=lambda s: s.start)
     segments = speech[:head] + body

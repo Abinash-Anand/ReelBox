@@ -127,6 +127,17 @@ grade:
   vignette: 0.0       # lens angle in radians (0.5 subtle, 0.8 strong); 0 = off
   sharpen: 0.0        # unsharp amount on luma; 0 = off
 
+# How scenery is judged (plan stage, saved as shots.json). GWDG's vision model rates each clip
+# 0-10 and describes it (the story model reads the descriptions); camera shake is measured
+# here, so a speechless clip keeps its steadiest stretch. Weaker clips shorten first.
+shots:
+  enabled: true
+  vision: true
+  stills_per_clip: 6
+  sample_fps: 10          # shake: frames compared per second
+  analysis_px: 192        # shake: frames squeezed to this square
+  center_weight: 0.05     # steady stretches tie towards the clip's middle
+
 # GWDG proofreads the transcript: misheard names and terms are fixed, one word for one word
 # (timing kept). The second opinion sends the audio to GWDG Whisper (whisper-large-v3).
 proofread:
@@ -195,3 +206,6 @@ eval:
   contact_tile_width: 180
   contact_columns: 8
   same_within: 0.01           # before/after table: changes under 1% count as "same"
+  face_share_min: 0.8         # face_in_frame passes when 80% of checked speech pieces show a whole face
+  face_check_px: 1080         # Reel frames are checked this wide (540 missed small stage faces)
+  face_checks_max: 24

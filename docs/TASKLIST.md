@@ -87,9 +87,9 @@ video, audio models); the laptop (RTX 3050 Ti 4 GB, 16 GB RAM) does only what GW
 - [x] Level matching (`render.level_match_max_db` 6): speech pieces ≥ 1.5 s are moved toward their median level. Full talk jump step 2.6 -> 1.8 dB; talkA unchanged (its pieces already within 0.5 dB, the step is within a piece).
 
 ## Phase 12: Visual intelligence (GWDG vision and video models)
-- [ ] Shot scoring (sharpness, shake, composition); keep the best scenery moments.
-- [ ] Clip descriptions so the story uses what is seen as well as what is said.
-- [ ] Face-in-frame check in the eval.
+- [x] Shot scoring (`shots.py`, `shots:`, design in `docs/features/visual-intelligence.md`): GWDG gemma rates each clip 0–10 (it gives every still of one clip the same score, so it ranks clips, not moments); local phase-correlation shake picks the steadiest window of a speechless clip; weaker clips shorten first and are left out first. Stuttgart: sunset (7) 6.6 -> 7.0 s, path (4) 3.5 -> 3.0 s, wobbly first second skipped. Sharpness dropped: flat inside a clip, not comparable across clips.
+- [x] Clip descriptions go to the story model ("What the clips show"); it still picks sentences only.
+- [x] Eval `face_in_frame` (hard): YuNet on the rendered Reel at ¼, ½, ¾ of each face-framed speech piece, full and half width; 80% of pieces must show a whole face. Talk, multi, tune, held-out: 1.0.
 
 ## Phase 13: B-roll and effects
 - [ ] B-roll from the user's photo/clip folder, matched to what is said.

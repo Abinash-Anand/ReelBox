@@ -56,6 +56,7 @@ DIRECTION: dict[str, str | None] = {
     "crop_reversals_per_s": "lower",
     "caption_lag_ms": "lower",
     "voice_snr_db": "higher",
+    "face_in_frame_share": "higher",
     "shortest_segment_s": None,
     "cuts_per_min": None,
     "zooms_per_min": None,
@@ -365,6 +366,13 @@ def evaluate(job: Job, job_dir: Path, style: Style, label: str) -> EvalReport:
     if lags:
         metrics["caption_lag_ms"] = round(sum(lags) / len(lags) * 1000, 1)
 
+    faces = face_in_frame_share(reel, files.framing, bounds, segments, shift, style,
+                                (width, height))
+    if faces is None:
+        skipped.append("face_in_frame: no speech framed on a face")
+    else:
+        metrics["face_in_frame_share"] = round(faces, 3)
+        hard["face_in_frame"] = faces >= ev.face_share_min
     speed, reversals = crop_motion(files.framing, bounds, segments, fps, ev.jitter_deadband,
                                    shift)
     metrics["crop_speed_p95"] = round(speed, 4)
@@ -374,6 +382,46 @@ def evaluate(job: Job, job_dir: Path, style: Style, label: str) -> EvalReport:
         job_id=job.id, label=label, style_digest=style_digest(style), kind=kind,
         hard=hard, metrics=metrics, skipped=skipped,
     )
+
+
+FACE_PEEKS = (0.25, 0.5, 0.75)  # where in a speech piece the Reel is looked at
+
+
+def _whole_face(detector: frame.YuNetDetector, bgr: NDArray[np.uint8]) -> bool:
+    height, width = bgr.shape[:2]
+    return any(f.x - f.w / 2 >= 0 and f.x + f.w / 2 <= width and f.y - f.h / 2 >= 0
+               and f.y + f.h / 2 <= height for f in detector.detect(bgr))
+
+
+def face_in_frame_share(
+    reel: Path, framing: JobFraming, bounds: Bounds, segments: list[Segment],
+    shift: list[float], style: Style, size: tuple[int, int],
+) -> float | None:
+    """Share of speech pieces from face-framed clips in which the rendered Reel shows a
+    whole face (YuNet, box inside the frame) at a quarter, half or three quarters of the
+    piece, at full or half check width (YuNet misses some faces at one scale only).
+    None: nothing to check. Looks at the output itself: the crop is centred on the face
+    path by construction."""
+    ev = style.eval
+    pieces = [s for s in segments
+              if s.kind == "speech" and framing.clips[clip_at(bounds, s.start)].method == "face"]
+    if not pieces:
+        return None
+    pieces = pieces[::max(1, math.ceil(len(pieces) / ev.face_checks_max))]
+    width = min(ev.face_check_px, size[0]) // 2 * 2
+    height = round(width * size[1] / size[0] / 2) * 2
+    detector = frame.YuNetDetector(Path(style.base_dir) / style.framing.face_model,
+                                   style.framing.min_confidence)
+    seen = 0
+    for piece in pieces:
+        for k in FACE_PEEKS:
+            t = to_output(segments, piece.start + k * piece.duration, overlaps=shift)
+            bgr = np.ascontiguousarray(media.grab_frame(reel, t, width, height)[:, :, ::-1])
+            half = np.ascontiguousarray(bgr[::2, ::2])
+            if _whole_face(detector, bgr) or _whole_face(detector, half):
+                seen += 1
+                break
+    return seen / len(pieces)
 
 
 def save_report(job_dir: Path, report: EvalReport) -> Path:

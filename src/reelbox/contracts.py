@@ -402,6 +402,12 @@ class EvalStyle(BaseModel):
     contact_tile_width: int = Field(gt=0)  # tile size; height follows 9:16
     contact_columns: int = Field(gt=0)
     same_within: float = Field(ge=0)  # before/after: relative changes below this are "same"
+    # face_in_frame: the rendered Reel is checked for a whole face in each speech piece from
+    # a face-framed clip (at most face_checks_max pieces, frames face_check_px wide and half
+    # that); it passes when this share of pieces shows one (a turned head is missed at times).
+    face_share_min: float = Field(default=0.8, ge=0, le=1)
+    face_check_px: int = Field(default=1080, ge=180)
+    face_checks_max: int = Field(default=24, ge=1)
 
 
 class ProofreadStyle(BaseModel):
@@ -443,6 +449,19 @@ class GradeStyle(BaseModel):
     sharpen: float = Field(default=0.0, ge=0.0, le=1.5)  # unsharp luma amount; 0 = off
 
 
+class ShotStyle(BaseModel):
+    """How scenery is judged: GWDG rates and describes each clip; shake is measured here."""
+
+    enabled: bool = False
+    vision: bool = True  # ask GWDG's vision model for a look score and a description per clip
+    stills_per_clip: int = Field(default=6, ge=1, le=16)
+    sample_fps: float = Field(default=10, gt=0, le=30)  # shake: frames per second compared
+    analysis_px: int = Field(default=192, ge=64, le=640)  # shake: frames scaled to this square
+    # Window choice: cost = mean shake + center_weight * distance from the middle (share of
+    # the stretch), so steady stretches tie towards the middle.
+    center_weight: float = Field(default=0.05, ge=0)
+
+
 class Style(BaseModel):
     """The style guide, loaded from config/style.yaml, with a mood's overrides merged in."""
 
@@ -457,6 +476,7 @@ class Style(BaseModel):
     graphics: GraphicsStyle = Field(default_factory=GraphicsStyle)
     voice: VoiceStyle = Field(default_factory=VoiceStyle)
     grade: GradeStyle = Field(default_factory=GradeStyle)
+    shots: ShotStyle = Field(default_factory=ShotStyle)
     proofread: ProofreadStyle = Field(default_factory=ProofreadStyle)
     llm: LLMStyle
     watch: WatchStyle
@@ -500,6 +520,27 @@ class Transition(BaseModel):
     after: int = Field(ge=0)
     kind: TransitionKind
     duration_s: float = Field(gt=0)
+
+
+class ShotSample(BaseModel):
+    """Camera shake around joined source time t: frame-to-frame change of the global shift,
+    in pixels of a `shots.analysis_px` frame."""
+
+    t: float
+    shake: float = Field(ge=0)
+
+
+class ClipShots(BaseModel):
+    clip: int = Field(ge=0)
+    description: str = ""
+    look: float | None = Field(default=None, ge=0, le=10)  # GWDG's rating; None = not asked
+    samples: list[ShotSample] = Field(default_factory=list)  # clips without speech only
+
+
+class Shots(BaseModel):
+    """Stored as jobs/<id>/shots.json by the plan stage: what each clip looks like."""
+
+    clips: list[ClipShots] = Field(default_factory=list)
 
 
 class Accent(BaseModel):
