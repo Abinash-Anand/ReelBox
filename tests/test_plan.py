@@ -175,6 +175,20 @@ def test_long_unpunctuated_run_is_split_at_its_longest_pause() -> None:
     assert [len(s) for s in sentences] == [30, 30]
 
 
+def test_long_run_without_pauses_is_split_near_the_middle() -> None:
+    # Seen on a stage recording: Whisper gave 50 words no punctuation and no gaps; the split
+    # peeled off one word at a time, so the model saw a list of one-word "sentences".
+    spec = [(f"w{i}", i * 0.3, (i + 1) * 0.3) for i in range(50)]
+    sentences = split_sentences(make(spec).words)
+    assert [len(s) for s in sentences] == [25, 25]
+
+
+def test_split_never_leaves_a_tiny_piece_even_at_a_pause() -> None:
+    spec = [(f"w{i}", i * 0.3, (i + 1) * 0.3) for i in range(50)]
+    spec = spec[:2] + [(w, s + 1.0, e + 1.0) for w, s, e in spec[2:]]  # big pause after word 2
+    assert min(len(s) for s in split_sentences(make(spec).words)) >= 10
+
+
 def test_story_puts_hook_first_then_keeps_source_order() -> None:
     t = story()
     result = plan_story(t, PACING, CAPTIONS, StoryPick(hook=[2], keep=[3, 1], reason="x"))
