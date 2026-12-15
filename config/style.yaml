@@ -55,6 +55,16 @@ framing:
   zoom_hold_s: 2.0
   zoom_ramp_s: 0.3
 
+# Hook and story selection. Only the transcript text is sent, never video or audio.
+llm:
+  enabled: true
+  base_url: https://chat-ai.academiccloud.de/v1
+  plan_model: qwen3-235b-a22b   # placeholder: set to a model from your /v1/models list
+  api_key_env: GWDG_API_KEY     # the key itself never goes in this file
+  temperature: 0.2
+  timeout_s: 90
+  max_retries: 3
+
 render:
   fps: 30
   final:   {width: 1080, height: 1920, crf: 20, preset: medium, scale_flags: lanczos}

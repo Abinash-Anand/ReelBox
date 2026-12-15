@@ -12,6 +12,7 @@ from reelbox.contracts import (
     MediaInfo,
     Segment,
     StageError,
+    StoryPick,
     Transcript,
     Word,
 )
@@ -97,3 +98,17 @@ def test_segments_and_plan_duration() -> None:
     assert plan.duration == pytest.approx(2.5)
     with pytest.raises(ValidationError):
         Segment(start=2, end=2)
+
+
+def test_style_has_llm_section_without_a_key() -> None:
+    llm = load_style().llm
+    assert llm.base_url.startswith("https://")
+    assert llm.api_key_env == "GWDG_API_KEY"
+    assert not hasattr(llm, "api_key")  # only the variable's name lives in the style file
+
+
+def test_story_pick_needs_a_hook() -> None:
+    pick = StoryPick.model_validate({"hook": [3], "keep": [0, 1], "reason": "strong claim"})
+    assert pick.hook == [3]
+    with pytest.raises(ValidationError):
+        StoryPick.model_validate({"hook": [], "keep": [0]})

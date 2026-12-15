@@ -193,8 +193,20 @@ class FramingStyle(BaseModel):
     zoom_ramp_s: float = Field(ge=0)
 
 
+class LLMStyle(BaseModel):
+    """OpenAI-compatible chat API used to pick the hook and story (GWDG / SAIA by default)."""
+
+    enabled: bool
+    base_url: str
+    plan_model: str
+    api_key_env: str  # name of the environment variable holding the key
+    temperature: float = Field(ge=0, le=2)
+    timeout_s: float = Field(gt=0)
+    max_retries: int = Field(ge=0)
+
+
 class Style(BaseModel):
-    """The style guide, loaded from config/style.yaml. Later milestones add sections."""
+    """The style guide, loaded from config/style.yaml."""
 
     transcription: TranscriptionStyle
     pacing: PacingStyle
@@ -202,6 +214,7 @@ class Style(BaseModel):
     safe_zone: SafeZone
     render: RenderStyle
     framing: FramingStyle
+    llm: LLMStyle
     base_dir: str = ""  # set by the loader: folder of the style file, for relative paths
 
 
@@ -243,6 +256,14 @@ class EditPlan(BaseModel):
     @property
     def duration(self) -> float:
         return sum(s.duration for s in self.segments)
+
+
+class StoryPick(BaseModel):
+    """The LLM's choice, by sentence number: the hook goes first, then `keep` in story order."""
+
+    hook: list[int] = Field(min_length=1)
+    keep: list[int] = Field(default_factory=list)
+    reason: str = ""
 
 
 class CropBox(BaseModel):
