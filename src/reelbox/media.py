@@ -52,7 +52,9 @@ def probe(path: Path) -> MediaInfo:
             cmd, capture_output=True, text=True, timeout=FFPROBE_TIMEOUT_S, check=False
         )
     except subprocess.TimeoutExpired as exc:
-        raise StageError(f"Reading {path.name} took too long.", "Check the file isn't damaged.") from exc
+        raise StageError(
+            f"Reading {path.name} took too long.", "Check the file isn't damaged."
+        ) from exc
     if result.returncode != 0:
         raise StageError(
             f"{path.name} isn't a video file ffmpeg can read.",

@@ -15,7 +15,9 @@ def test_new_recording_gets_version_one(clips: dict[str, Path], tmp_path: Path) 
     assert not (tmp_path / result.job.id).exists()  # create_job writes nothing
 
 
-def test_finished_recording_is_reported_as_duplicate(clips: dict[str, Path], tmp_path: Path) -> None:
+def test_finished_recording_is_reported_as_duplicate(
+    clips: dict[str, Path], tmp_path: Path
+) -> None:
     job = create_job(clips["ok"], tmp_path).job
     job.status = JobStatus.DONE
     save_job(tmp_path, job)
