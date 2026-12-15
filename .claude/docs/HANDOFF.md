@@ -17,12 +17,13 @@ Max 40 lines. Update before each milestone commit and commit it with the code.
 - Moods (109 fast + 3 slow tests): `config/presets/crisp.yaml` (45 s, tight pauses, zooms every 4 s at 1.12) and `calm.yaml` (looser pauses, zooms every 10 s at 1.05) merged over `style.yaml` by `config.load_style(path, mood)`; unknown keys and moods are plain errors. `--mood` on `run`/`rerun`; `Job.mood` is kept for reruns and shown by `status`. Same speech clip: crisp 11.1 s, 5 cuts, 8 captions, 2 zooms; calm 12.1 s, 1 cut, 5 captions, 1 zoom.
 
 ## Next step
-1. User: paste the output of `curl -s -H "Authorization: Bearer $GWDG_API_KEY" https://chat-ai.academiccloud.de/v1/models`, then set `llm.plan_model` in `config/style.yaml` (placeholder `qwen3-235b-a22b`).
-2. With the key set (laptop env, or the "reelbox" cloud environment's settings): `reelbox run <real clip>`; check the hook choice and `llm_pick.json`. Tune `plan.STORY_SYSTEM` only if picks are poor (offline, over several clips).
-3. With the user's 10–15 s face clip (kept out of git): add a slow test that reads its path from an env var, replacing the synthetic face check.
+1. Needs `GWDG_API_KEY` as an environment variable in the "reelbox" environment (user adds it; a new session picks it up). `chat-ai.academiccloud.de` is already allowed (401 without a key).
+2. Compare candidates on the EN + DE espeak clips with the real prompt (valid JSON, sensible hook, answer time): `qwen3.5-397b-a17b` (set now), `deepseek-v4.1-flash-1017`, `gemma-4-31b-it`, `qwen3.8-27b`. Keep the best in `llm.plan_model`, log it in MEMO.
+3. `reelbox run <real clip>`; check the hook choice and `llm_pick.json`. Tune `plan.STORY_SYSTEM` only if picks are poor (offline, over several clips).
+4. With the user's 10–15 s face clip (kept out of git): add a slow test that reads its path from an env var, replacing the synthetic face check.
 
 ## Open questions
-- GWDG model for edit planning (needs the `/v1/models` list); a light model is not needed yet.
+- SAIA models (user's list, 2026-12-15): deepseek-v4-flash-0731, deepseek-v4.1-flash-1017, eurollm-22b-instruct-2512, gemma-4-31b-it, glm-5.3, glm-5.3-flash, meta-llama-3.1-8b-instruct, mistral-large-4-1t-a52b (high load), qwen3-30b-a3b-instruct-2507, qwen3-coder-next, qwen3-omni-30b-a3b-instruct, qwen3.5-397b-a17b, qwen3.6-35b-a3b, qwen3.8-27b. Final plan model pending the comparison in step 2.
 - A 10–15 s face clip from the user to replace the synthetic face test.
 - Default branch is still `claude/optimistic-bell-wuzs0p`; user to rename it to `main` on GitHub.
 - Start M6 (watch folder, tuning harness, presets)? It is outside v1 in `docs/SPEC.md`.

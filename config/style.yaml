@@ -59,7 +59,7 @@ framing:
 llm:
   enabled: true
   base_url: https://chat-ai.academiccloud.de/v1
-  plan_model: qwen3-235b-a22b   # placeholder: set to a model from your /v1/models list
+  plan_model: qwen3.5-397b-a17b   # from the SAIA model list (2026-12-15); to be confirmed by a real comparison
   api_key_env: GWDG_API_KEY     # the key itself never goes in this file
   temperature: 0.2
   timeout_s: 90
