@@ -3,29 +3,26 @@
 Max 40 lines. Update before each milestone commit and commit it with the code.
 
 ## Current focus
-- v1 (M1–M5 plus moods) is built and checked with the real model. M6 started at the user's request: M6a watch folder is built. Tuning harness and more presets are still out of scope: ask first. Waiting on the user for a real recording (face + voice).
+- Polishing phase per `docs/TASKLIST.md` (user delegated all decisions; running phases in order without asking). Phases 0–6 done (Phase 6 on stand-ins; the Stuttgart serene loop waits for the user's clips).
 
 ## Completed and verified
-- M1 Skeleton; M2 Transcription; M3 First complete Reel; M4 Framing (face path, lift, zooms).
-- M5 Hook and story (104 fast + 3 slow tests, ruff + mypy strict clean):
-  - `llm.LLMClient`: stdlib HTTP to `{base_url}/chat/completions`, key from `GWDG_API_KEY`, retries 429/5xx/network with backoff (honours Retry-After), fails fast on 401/403/404 with a hint, strips `<think>`, takes the first JSON object.
-  - `plan.plan_story`: numbered sentences in the prompt (text only, fillers left out); the model returns sentence numbers; hook first, kept sentences in source order; over-length picks drop their last sentences; padding never shows a left-out word.
-  - `cli._story_plan`: answer cached in `jobs/<id>/llm_pick.json` (hash of model + prompt), `--refresh-llm` asks again; no key / API error / bad pick -> rule plan, job `done` with a plain warning.
-  - Render plays reordered segments (one input per in-order run, joined); `to_output(..., not_before=)` keeps caption and zoom ends after their starts.
-  - End to end (espeak speech, real Whisper tiny, stand-in model picking the last sentence): Reel opens with the hook, re-transcribed audio is in the planned order, all captions shown (frames checked by eye); rerun from plan reused the cached answer.
+- M1–M5, moods (crisp, calm), M6a watch folder with `done/`: see git history and SPEC 1–13.
+- Phase 1 peak fix: render measures the encoded Reel (`render.settle_loudness`) and walks `render.peak_retries` (audio-only re-encode, `media.replace_audio`). Also fixed: the measuring pass used afade d=0 = 1 s fades (3 dB error on short segments).
+- Phase 2 harness: `reelbox eval <job> [--label] [--against] [--no-sheet]`, `--set tuning/clips.yaml` (copy `tuning/clips.example.yaml`; tune/held_out totals), reports + contact sheet in `jobs/<id>/evals/`. Hard checks: size, fps, av_sync, loudness, true_peak, no_cut_inside_word, captions_long_enough, captions_in_safe_zone, hook_first. Soft metrics in `evaluate.DIRECTION`.
+- Phase 3 output format: `--resolution 1080p|2k|4k --fps 30|60|source` on run/rerun/watch; one question on a terminal only (`cli._ask_format`); kept on `Job.output_format`; "source" snaps phone VFR (59.87) to 59.94 = 60000/1001; preview ≤ 30 fps; upscale warning only when a smaller size would look the same.
+- Phase 4 multi-clip: `reelbox run a.mp4 b.mp4 c.mp4`; watch subfolder = one Reel (moves to `done/` as a folder). Joined timeline (`timeline.clip_bounds/to_local/split_at_clips`); one Whisper pass over joined audio; scenes (`pacing.scenes`, `scene_min_s/max_s`); `JobFraming` per clip, `framing.min_face_px`; render pieces per clip (`media.Piece`, `media.Cut`). No audio / no speech now make a picture-only Reel (SPEC 10 changed, 18).
+- Phase 5 themes: moods serene / crisp / calm / playful; `motion:` (key-point punch-ins, drift), `transitions:` (crossfade/dip via `timeline.overlaps`, xfade/acrossfade), `graphics:` (`--title` card, crisp callouts, playful accents spaced ≥ 60/cap s). Captions split at jumps; one caption at a time. Eval adds captions_one_at_a_time, captions_within_a_shot, graphics_in_safe_zone, accents_capped, length_matches_plan.
+- Phase 6 tuning (MEMO tuning log, SPEC decisions): Whisper `medium` + `transcribe.tighten_words` (noise-floor trimming of word edges), `framing.min_face_share` 0.06, `plan._borrow` for short captions, eval `jump_level_step_db` replaces the misleading `cut_jump_db`.
+- Checks: 195 fast + 3 slow tests; `ruff check src tests && mypy src tests` clean.
 
-- Moods (109 fast + 3 slow tests): `config/presets/crisp.yaml` (45 s, tight pauses, zooms every 4 s at 1.12) and `calm.yaml` (looser pauses, zooms every 10 s at 1.05) merged over `style.yaml` by `config.load_style(path, mood)`; unknown keys and moods are plain errors. `--mood` on `run`/`rerun`; `Job.mood` is kept for reruns and shown by `status`. Same speech clip: crisp 11.1 s, 5 cuts, 8 captions, 2 zooms; calm 12.1 s, 1 cut, 5 captions, 1 zoom.
-- Real-model check (2026-12-15): 4 SAIA models on 4 espeak clips (EN, DE, hard EN 74 s, hard DE 56 s), Whisper `small`. Kept `deepseek-v4.1-flash-1017` (valid JSON 10/10, 4–19 s, picks the result sentence as hook); Qwen models were slow or timed out (MEMO). End to end with the real key: hard EN -> 48.1 s Reel that opens with "After three months... I passed the B2 exam", tangents and outro cut, captions in sync (frames checked); hard DE -> 36 s preview opening with "weniger Planen hat mich produktiver gemacht".
-- Whisper echo fix (116 fast + 3 slow tests): `transcribe.merge_echoes` joins a low-confidence word that repeats the end of the touching word before it ("textbook." + "book.") into that word. Hard EN rerun: the Reel now says "No textbook." in full.
-- M6a Watch folder (130 fast + 3 slow tests; SPEC criteria 11–13): `reelbox watch <folder> [--once] [--preview]`, global `--mood/--style/--out-dir` apply. `watch.FolderWatcher` polls every `watch.poll_interval_s` (2 s), hands out a video once size + mtime stayed the same for `watch.settle_s` (5 s); top level only, hidden/empty/non-video skipped; each file once per session unless it changes. `cli.make_reel` is shared with `run`. Finished recordings (made or already made) move to `<folder>/done/` (`watch.done_folder`, "" = leave them; never overwrites: talk-2.mp4); jobs reading them follow (`cli._put_away`), so `rerun` still works; failed ones stay. Real check: a clip copied in 6 chunks over 6 s was taken only after it settled; an identical copy said "Already made"; Ctrl+C prints "Stopped watching.".
-- First real recording (2026-12-15): user's Codex hackathon stage talk (60 s, vertical 1080×1920 HEVC 60 fps, full-body presenter). Face found, no warnings; 42.2 s Reel, hook "…the staircase can be a major issue…", rambling start and cut-off end dropped, captions clear. Found + fixed: unpunctuated runs split into one-word sentences (`split_sentences`). Clip kept out of git.
+## Real clips (scratch, not in git; `<scratchpad>` = /tmp/claude-0/s/492970451187/scratchpad)
+- Tuning set `<scratchpad>/tune/clips.yaml`: talkA (hackathon 0–30 s) tune, talkB (30–60 s) held-out, crisp; labels base, it1 … it6b.
+- Full talk `f942a9d32d99-v1` in `<scratchpad>/hack/jobs` (playful now; labels crisp-v0, playful-*); multi-clip stand-in `89a68949189a-v1` in `<scratchpad>/multi/jobs` (serene + title; calm-v0, serene-final2).
 
 ## Next step
-1. Fix true peak after AAC (SPEC criterion 5 fails on quiet real audio: +0.9 dBTP, see MEMO): measure the encoded file; if over, re-encode only the audio with a correction and remux; test on the hackathon clip and the fixtures.
-2. With the user's real recording: `reelbox run <clip>`; check the hook and `llm_pick.json`. Tune `plan.STORY_SYSTEM` only if picks are poor (offline, over several clips).
-3. With the user's 10–15 s face clip (kept out of git): add a slow test that reads its path from an env var, replacing the synthetic face check.
+1. When the user's Stuttgart clips arrive: `reelbox --mood serene run <clips> --title "..."`, then a serene loop with `reelbox eval --against`.
+2. Ideas not done: per-piece level matching at moved hooks (2–4 dB steps measured); a face-in-frame metric for the eval.
 
 ## Open questions
-- A 10–15 s face clip from the user to replace the synthetic face test.
-- Default branch is still `claude/optimistic-bell-wuzs0p`; user to rename it to `main` on GitHub.
-- Rest of M6 (tuning harness, more presets)? Still out of scope in `docs/SPEC.md`.
+- Real Stuttgart winter-walk clips (D5) still to come; stand-ins in use.
+- Default branch still `claude/optimistic-bell-wuzs0p` (user to rename to `main`). Work since PR #3 is on `claude/peaceful-curie-h2vp8g`, no PR yet.

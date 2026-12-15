@@ -1,18 +1,42 @@
+import subprocess
 from pathlib import Path
 
+import numpy as np
 import pytest
+from numpy.typing import NDArray
 
 from reelbox import media
 from reelbox.config import load_style
-from reelbox.contracts import CaptionChunk, CropBox, EditPlan, FacePoint, Framing, Segment, Zoom
+from reelbox.contracts import (
+    Accent,
+    CaptionChunk,
+    CropBox,
+    EditPlan,
+    FacePoint,
+    Framing,
+    MediaInfo,
+    PeakRetry,
+    Segment,
+    SourceClip,
+    StageError,
+    Transition,
+    Zoom,
+)
+from reelbox.stages.frame import plan_job_framing
 from reelbox.stages.render import (
+    callout_box,
     crop_commands,
+    inside,
     layout_captions,
+    layout_title,
+    output_format,
     render,
     safe_box,
+    settle_loudness,
     snap_segments,
     write_ass,
 )
+from reelbox.timeline import clip_bounds
 
 STYLE = load_style(Path("config/style.yaml"))
 
@@ -84,7 +108,7 @@ def test_final_render_is_vertical_level_and_cut(speech_clip: Path, tmp_path: Pat
     assert result.output.kind == "final" and result.warnings == []
     level = media.measure_loudness(out, tmp_path)
     assert level.integrated == pytest.approx(STYLE.render.loudness_lufs, abs=1.0)
-    assert level.true_peak <= STYLE.render.true_peak_db + 0.5
+    assert level.true_peak <= STYLE.render.true_peak_db
     assert not list((tmp_path / "out").glob("*.partial*"))
 
 
@@ -132,3 +156,261 @@ def test_hook_first_plan_plays_the_later_part_first(red_then_blue: Path, tmp_pat
     blue_first, red_last = top[0], top[-1]
     assert blue_first[0] > 150 and blue_first[2] < 80
     assert red_last[2] > 150 and red_last[0] < 80
+
+
+def _level(integrated: float, true_peak: float) -> media.LoudnessStats:
+    return media.LoudnessStats(integrated, true_peak, 5.0, -24.0, 0.0)
+
+
+def test_settle_loudness_stops_at_the_first_setting_that_passes() -> None:
+    levels = iter([_level(-14.0, 0.9), _level(-14.0, -0.4), _level(-14.1, -1.3)])
+    tried: list[PeakRetry] = []
+    level, notes = settle_loudness(lambda: next(levels), tried.append, STYLE.render)
+    assert level.true_peak == -1.3 and notes == []
+    assert tried == STYLE.render.peak_retries[:2]
+
+
+def test_settle_loudness_leaves_a_passing_file_alone() -> None:
+    tried: list[PeakRetry] = []
+    _, notes = settle_loudness(lambda: _level(-14.2, -1.2), tried.append, STYLE.render)
+    assert tried == [] and notes == []
+
+
+def test_settle_loudness_retries_a_file_that_is_too_quiet() -> None:
+    levels = iter([_level(-15.6, -3.0), _level(-14.3, -1.6)])
+    tried: list[PeakRetry] = []
+    _, notes = settle_loudness(lambda: next(levels), tried.append, STYLE.render)
+    assert len(tried) == 1 and notes == []
+
+
+def test_settle_loudness_warns_when_every_setting_misses() -> None:
+    tried: list[PeakRetry] = []
+    _, notes = settle_loudness(lambda: _level(-14.0, 0.4), tried.append, STYLE.render)
+    assert tried == STYLE.render.peak_retries
+    assert len(notes) == 1 and "+0.4 dBTP" in notes[0]
+
+
+FAST = STYLE.model_copy(deep=True)
+FAST.render.final.preset = "ultrafast"  # same sizes and rates, quicker to encode
+
+
+def _source(fps: float) -> MediaInfo:
+    return MediaInfo(duration_s=10, width=1920, height=1080, fps=fps, video_codec="h264",
+                     has_audio=True)
+
+
+def test_output_format_choices_and_warnings() -> None:
+    fmt, notes = output_format(STYLE, _source(30), None, None)
+    assert (fmt.resolution, fmt.width, fmt.height, fmt.fps) == ("1080p", 1080, 1920, 30)
+    assert notes == []
+    fmt, _ = output_format(STYLE, _source(59.94006), "4K", "source")
+    assert (fmt.width, fmt.height, fmt.fps) == (2160, 3840, 59.94)
+    assert media.frame_rate(fmt.fps) == "60000/1001" and media.frame_rate(30.0) == "30"
+    assert output_format(STYLE, _source(120), None, "source")[0].fps == 60
+    assert output_format(STYLE, _source(59.8707), None, "source")[0].fps == 59.94  # phone VFR
+    assert output_format(STYLE, _source(27.3), None, "source")[0].fps == 27.3  # nothing near
+    assert output_format(STYLE, None, None, "source")[0].fps == STYLE.render.fallback_fps
+    _, notes = output_format(STYLE, _source(30), "2k", "60")
+    assert len(notes) == 1 and "repeats frames" in notes[0]
+    with pytest.raises(StageError, match="no output size called '8k'"):
+        output_format(STYLE, None, "8k", None)
+    with pytest.raises(StageError, match="isn't a frame rate"):
+        output_format(STYLE, None, None, "fast")
+    with pytest.raises(StageError, match="at most 60"):
+        output_format(STYLE, None, None, "120")
+
+
+def test_2k_at_60_fps_has_its_size_rate_and_audio_in_step(
+    speech_clip: Path, tmp_path: Path
+) -> None:
+    plan, framing = _plan()
+    fmt, _ = output_format(FAST, media.probe(speech_clip), "2k", "60")
+    out = tmp_path / "reel.mp4"
+    result = render(tmp_path / "job", speech_clip, plan, framing, FAST, out, False, fmt=fmt)
+    info = media.probe(out)
+    assert (info.width, info.height) == (1440, 2560) and info.fps == pytest.approx(60)
+    assert info.video_duration_s is not None and info.audio_duration_s is not None
+    assert abs(info.video_duration_s - info.audio_duration_s) <= 1 / 60
+    assert info.duration_s == pytest.approx(5.5, abs=0.1)
+    assert result.output.fps == pytest.approx(60)
+    assert any("1080p would look the same" in w for w in result.warnings)
+
+
+def test_captions_sit_in_the_same_place_at_1080p_and_4k(
+    speech_clip: Path, tmp_path: Path
+) -> None:
+    plan, framing = _plan()
+    frames = []
+    for name, size in [("1080p", (1080, 1920)), ("4k", (2160, 3840))]:
+        fmt, _ = output_format(FAST, None, name, "30")
+        out = tmp_path / f"{name}.mp4"
+        render(tmp_path / name, speech_clip, plan, framing, FAST, out, False, fmt=fmt)
+        info = media.probe(out)
+        assert (info.width, info.height) == size and info.fps == pytest.approx(30)
+        frames.append(media.grab_frame(out, 1.0, 270, 480).astype(int))
+    small, big = frames
+    caption_rows = slice(int(480 * 0.5), int(480 * 0.66))  # just above the bottom UI zone
+    assert abs(small - big)[caption_rows].mean() < 2  # measured 0.2; other text: 7.3
+    assert abs(small - big).mean() < 2
+
+
+def test_preview_stays_at_most_30_fps(speech_clip: Path, tmp_path: Path) -> None:
+    plan, framing = _plan()
+    fmt, _ = output_format(FAST, None, "4k", "60")
+    render(tmp_path / "job", speech_clip, plan, framing, FAST, tmp_path / "x.mp4", True, fmt=fmt)
+    info = media.probe(tmp_path / "job" / "preview.mp4")
+    assert (info.width, info.height) == (540, 960) and info.fps == pytest.approx(30)
+
+
+def _square_clip(path: Path, size: str, box: int, audio: bool, rotate: bool = False) -> Path:
+    """3 s of black with a white square in the middle (and a tone if `audio`)."""
+    w, h = (int(v) for v in size.split("x"))
+    src = path.with_name("plain-" + path.name) if rotate else path
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+           f"color=black:size={size}:rate=30:duration=3,drawbox=x={(w - box) // 2}"
+           f":y={(h - box) // 2}:w={box}:h={box}:color=white:t=fill"]
+    if audio:
+        cmd += ["-f", "lavfi", "-i", "sine=frequency=500:duration=3", "-c:a", "aac", "-shortest"]
+    subprocess.run([*cmd, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                    str(src)], check=True)
+    if rotate:  # a phone held upright: stored landscape, tagged to turn 90 degrees
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                        "-display_rotation", "90", "-i", str(src), "-c", "copy", str(path)],
+                       check=True)
+    return path
+
+
+def _square_shape(frame: NDArray[np.uint8]) -> float:
+    """Width / height of the white square in a frame."""
+    ys, xs = np.nonzero(frame.min(axis=2) > 200)
+    return float((xs.max() - xs.min() + 1) / (ys.max() - ys.min() + 1))
+
+
+def test_mixed_sizes_rotation_and_silent_clips_render_without_stretching(
+    tmp_path: Path,
+) -> None:
+    files = [
+        _square_clip(tmp_path / "wide.mp4", "640x360", 80, audio=True),
+        _square_clip(tmp_path / "phone.mp4", "640x360", 80, audio=True, rotate=True),
+        _square_clip(tmp_path / "big.mp4", "1280x720", 160, audio=False),
+    ]
+    clips = [SourceClip(path=str(f), name=f.stem, hash="0" * 64, media=media.probe(f))
+             for f in files]
+    assert clips[1].media is not None and clips[1].media.rotation in (90, 270, -90)
+    bounds = clip_bounds(clips)
+    plan = EditPlan(segments=[Segment(start=0.5, end=2.5),
+                              Segment(start=bounds[1][0] + 0.5, end=bounds[1][0] + 2.5),
+                              Segment(start=bounds[2][0] + 0.5, end=bounds[2][0] + 2.0,
+                                      kind="scene")],
+                    captions=[])
+    framing, _ = plan_job_framing(clips, bounds, plan, STYLE.framing, STYLE.safe_zone, None)
+    result = render(tmp_path / "job", clips, plan, framing, FAST, tmp_path / "x.mp4", True)
+    reel = tmp_path / "job" / "preview.mp4"
+    info = media.probe(reel)
+    assert (info.width, info.height) == (540, 960)
+    assert info.duration_s == pytest.approx(5.5, abs=0.1) and result.warnings == []
+    assert info.audio_duration_s == pytest.approx(5.5, abs=0.1)  # silence fills clip 3
+    for t in (1.0, 3.0, 4.8):  # one frame from each clip
+        assert _square_shape(media.grab_frame(reel, t, 540, 960)) == pytest.approx(1.0, abs=0.06)
+
+
+TITLES = ["Stuttgart", "Stuttgart in winter: a slow walk through the old town",
+          "Geschwindigkeitsbegrenzungsschild am Marktplatz"]
+
+
+@pytest.mark.parametrize("mood", ["serene", "crisp", "calm", "playful"])
+def test_title_card_and_markers_stay_inside_the_safe_zone_at_every_resolution(mood: str) -> None:
+    style = load_style(mood=mood)
+    zone = safe_box(style.safe_zone)
+    chunks = [chunk(0, 1, "Most people spend", "hours editing"),
+              chunk(1, 2, "Geschwindigkeitsbegrenzung"), chunk(2, 3, "Hi")]
+    layouts, _ = layout_captions(chunks, [Segment(start=0, end=3)], style, None, {0, 1, 2})
+    boxes = [callout_box(lay, style.graphics) for lay in layouts]
+    for text in TITLES:
+        title = layout_title(text, style)
+        assert title is not None and len(title.lines) <= 2
+        boxes.append(title.box)
+    for lay in layouts:  # an accent pop grows the caption from its bottom centre
+        b, pop = lay.box, lay.pop
+        half = (b.right - b.left) * pop / 2
+        mid = (b.left + b.right) / 2
+        assert mid - half >= zone.left - 0.5 and mid + half <= zone.right + 0.5
+        assert b.bottom - (b.bottom - b.top) * pop >= zone.top
+    for name, size in style.render.resolutions.items():
+        k = size.width / 1080  # the canvas scales with the frame
+        scaled_zone = type(zone)(zone.left * k, zone.top * k, zone.right * k, zone.bottom * k)
+        for b in boxes:
+            scaled = type(b)(b.left * k, b.top * k, b.right * k, b.bottom * k)
+            assert inside(scaled, scaled_zone), (name, b)
+    assert layout_title("   ", style) is None
+
+
+def _bright_box(frame: NDArray[np.uint8]) -> tuple[float, float, float, float]:
+    ys, xs = np.nonzero(frame.min(axis=2) > 200)
+    h, w = frame.shape[:2]
+    return xs.min() / w, ys.min() / h, (xs.max() + 1) / w, (ys.max() + 1) / h
+
+
+SHORT_TITLE = FAST.model_copy(deep=True)
+SHORT_TITLE.graphics.title_hold_ms = 1000  # gone by 1.7 s
+
+
+def test_rendered_title_is_inside_the_safe_zone(red_then_blue: Path, tmp_path: Path) -> None:
+    plan = EditPlan(segments=[Segment(start=0.5, end=3.0)], captions=[])
+    framing = Framing(
+        source_width=640, source_height=360, crop=CropBox(x=218, y=0, width=202, height=360)
+    )
+    z = STYLE.safe_zone
+    for preview in (True, False):
+        out = tmp_path / "reel.mp4"
+        result = render(tmp_path / "job", red_then_blue, plan, framing, SHORT_TITLE, out,
+                        preview, title="Stuttgart in winter")
+        frame = media.grab_frame(Path(result.output.path), 1.0, 270, 480)
+        left, top, right, bottom = _bright_box(frame)
+        assert left >= z.left - 0.01 and right <= 1 - z.right + 0.01
+        assert top >= z.top - 0.01 and bottom <= 0.4
+        late = media.grab_frame(Path(result.output.path), 2.3, 270, 480)
+        assert not (late.min(axis=2) > 200).any()  # the title has faded out
+
+
+def test_crossfade_shortens_the_render_and_keeps_audio_in_step(
+    red_then_blue: Path, tmp_path: Path
+) -> None:
+    framing = Framing(
+        source_width=640, source_height=360, crop=CropBox(x=218, y=0, width=202, height=360)
+    )
+    for kind in ("crossfade", "dip"):
+        plan = EditPlan(
+            segments=[Segment(start=4.0, end=5.5), Segment(start=0.5, end=2.0)],
+            captions=[chunk(4.0, 5.4, "Blue first"), chunk(0.6, 1.9, "then red")],
+            hook=Segment(start=4.0, end=5.5),
+            transitions=[Transition(after=0, kind=kind, duration_s=0.5)],
+        )
+        result = render(tmp_path / kind, red_then_blue, plan, framing, FAST,
+                        tmp_path / "x.mp4", preview=True)
+        reel = Path(result.output.path)
+        info = media.probe(reel)
+        assert info.duration_s == pytest.approx(2.5, abs=0.1) and result.warnings == []
+        assert info.video_duration_s is not None and info.audio_duration_s is not None
+        assert abs(info.video_duration_s - info.audio_duration_s) <= 0.05
+        mid = media.grab_frame(reel, 1.25, 54, 96)[5, 27].astype(int)  # RGB, middle of the fade
+        if kind == "crossfade":  # half blue, half red
+            assert 60 < mid[0] < 200 and 60 < mid[2] < 200
+        else:  # through black
+            assert mid.max() < 110  # ffmpeg fadeblack: 86 of 252 at the middle
+        ass = (tmp_path / kind / "captions.ass").read_text(encoding="utf-8")
+        assert "Dialogue: 0,0:00:01.10," in ass  # "then red": 1.5 + 0.1 - 0.5 s overlap
+        assert "Dialogue: 0,0:00:00.00,0:00:01.10," in ass  # "Blue first" makes way for it
+
+
+def test_accents_and_callouts_are_written_to_the_captions(tmp_path: Path) -> None:
+    style = load_style(mood="crisp")
+    style.graphics.accents_per_min = 4
+    chunks = [chunk(0, 1, "Most people spend", "hours editing"), chunk(1, 2, "Was it hard?")]
+    layouts, _ = layout_captions(chunks, [Segment(start=0, end=2)], style, None, {0})
+    path = write_ass(layouts, style, tmp_path / "c.ass", emphasis={1},
+                     accents=[Accent(chunk=0, line=1, word=1)])
+    text = path.read_text(encoding="utf-8")
+    assert "hours {\\1c&H0000D4FF&}editing{\\1c&H00FFFFFF&}" in text
+    assert text.count("\\t(") == 2 and "\\fscx110" not in text
+    assert text.count("\\p1") == 1  # one callout, on the question

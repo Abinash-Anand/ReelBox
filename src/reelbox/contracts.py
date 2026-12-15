@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -42,6 +43,8 @@ class MediaInfo(BaseModel):
     has_audio: bool
     audio_codec: str | None = None
     audio_sample_rate: int | None = None
+    video_duration_s: float | None = None  # per stream, when the file says
+    audio_duration_s: float | None = None
 
 
 class StageRecord(BaseModel):
@@ -57,6 +60,24 @@ class StageRecord(BaseModel):
 
 def utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+class SourceClip(BaseModel):
+    """One recording of a job. A job joins its clips, in order, into one source timeline."""
+
+    path: str
+    name: str
+    hash: str = Field(min_length=64, max_length=64)
+    media: MediaInfo | None = None  # set by ingest
+
+
+class OutputFormat(BaseModel):
+    """The size and frame rate a job's final Reel is rendered at (kept for reruns)."""
+
+    resolution: str  # key of render.resolutions
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
+    fps: float = Field(gt=0)
 
 
 class Job(BaseModel):
@@ -76,6 +97,21 @@ class Job(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     output: Output | None = None
     mood: str | None = None  # preset from config/presets/; None = the plain style guide
+    title: str | None = None  # title card text (--title); None = no title card
+    output_format: OutputFormat | None = None  # None (older jobs): the style's default
+    # The clips, in order. source_path / media describe the first; source_hash covers all.
+    sources: list[SourceClip] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _one_clip_jobs(cls, data: object) -> object:
+        """Jobs from before multi-clip support have one clip: describe it in `sources`."""
+        if isinstance(data, dict) and not data.get("sources") and "source_path" in data:
+            data = {**data, "sources": [{
+                "path": data["source_path"], "name": data.get("source_name", ""),
+                "hash": data["source_hash"], "media": data.get("media"),
+            }]}
+        return data
 
 
 class Word(BaseModel):
@@ -127,10 +163,21 @@ class TranscriptionStyle(BaseModel):
     # is a Whisper echo ("textbook." + "book."): it is merged back into that word.
     echo_max_probability: float = Field(ge=0, le=1)
     echo_max_gap_ms: int = Field(ge=0)
+    # Silent word edges are trimmed off, so pauses Whisper folded into words can be cut:
+    # silence is under the noise floor + trim_floor_margin_db, and always at least
+    # trim_below_db under the speech level (0 = off). Words keep trim_min_word_ms.
+    trim_below_db: float = Field(default=0.0, ge=0)
+    trim_floor_margin_db: float = Field(default=6.0, ge=0)
+    trim_min_word_ms: int = Field(default=60, ge=0)
 
 
 class PacingStyle(BaseModel):
     max_pause_ms: int = Field(ge=0)  # longer gaps between words are shortened to this
+    # Speechless stretches kept as scenes: "speechless_clips" (only clips with no speech) or
+    # "clip_edges" (also the scenery before and after the speech in each clip).
+    scenes: Literal["speechless_clips", "clip_edges"] = "speechless_clips"
+    scene_min_s: float = Field(default=2.5, gt=0)  # shorter stretches aren't kept as scenes
+    scene_max_s: float = Field(default=6.0, gt=0)  # longer ones are trimmed to this
     sentence_pause_ms: int = Field(ge=0)  # allowance after . ! ? so points can land
     lead_in_ms: int = Field(ge=0)  # kept before the first word
     tail_ms: int = Field(ge=0)  # kept after the last word
@@ -172,15 +219,52 @@ class EncodeStyle(BaseModel):
     scale_flags: str  # ffmpeg scaler: lanczos (sharp) or fast_bilinear (quick previews)
 
 
+class PeakRetry(BaseModel):
+    """A stricter audio setting, tried when the encoded Reel's true peak is over the limit."""
+
+    true_peak_db: float  # loudnorm ceiling for this try
+    audio_bitrate: str
+
+
+class Resolution(BaseModel):
+    """A final output size (9:16) and the x264 quality used for it."""
+
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
+    crf: int = Field(ge=0, le=51)
+
+
+class FinalEncode(BaseModel):
+    preset: str
+    scale_flags: str
+
+
 class RenderStyle(BaseModel):
-    fps: int = Field(gt=0)
-    final: EncodeStyle
+    resolution: str  # default size, a key of `resolutions` ("1080p", "2k", "4k")
+    fps: int | Literal["source"]  # default frame rate; "source" keeps the recording's
+    max_fps: float = Field(gt=0)  # "source" above this is capped
+    fallback_fps: int = Field(gt=0)  # "source" when the recording's rate is unknown
+    standard_fps: list[float] = Field(default_factory=list)  # "source" snaps to the nearest
+    standard_fps_within: float = Field(default=0.0, ge=0)  # ...if within this share
+    resolutions: dict[str, Resolution] = Field(min_length=1)
+    final: FinalEncode
     preview: EncodeStyle
+    preview_max_fps: float = Field(gt=0)  # previews stay fast
     audio_bitrate: str
     loudness_lufs: float
-    true_peak_db: float
+    true_peak_db: float  # the limit the finished file must meet (after AAC encoding)
+    loudness_tolerance: float = Field(gt=0)  # integrated loudness may miss the target by this
+    peak_retries: list[PeakRetry] = Field(default_factory=list)  # tried in order, audio only
     loudness_range: float = Field(gt=0)
     fade_ms: int = Field(ge=0)  # tiny audio fade at every cut, avoids clicks
+
+    @model_validator(mode="after")
+    def _known_defaults(self) -> RenderStyle:
+        if self.resolution not in self.resolutions:
+            raise ValueError(f"render.resolution {self.resolution!r} is not in render.resolutions")
+        if isinstance(self.fps, int) and self.fps <= 0:
+            raise ValueError("render.fps must be a positive number or 'source'")
+        return self
 
 
 class FramingStyle(BaseModel):
@@ -188,14 +272,70 @@ class FramingStyle(BaseModel):
     min_confidence: float = Field(gt=0, le=1)
     sample_fps: float = Field(gt=0)  # frames per second checked for faces
     min_face_ratio: float = Field(ge=0, le=1)  # below this share of frames with a face: centre crop
+    min_face_px: float = Field(default=0, ge=0)  # smaller faces (height, source px) are ignored
     face_target_y: float = Field(gt=0, lt=1)  # face centre height in the frame, from the top
     dead_zone: float = Field(ge=0)  # ignore face moves smaller than this share of crop width
     max_speed: float = Field(gt=0)  # max crop move per second, as a share of crop width
-    max_scale: float = Field(ge=1)  # largest zoom used to lift a low face out of the UI zone
-    zoom_scale: float = Field(ge=1)  # punch-in size at story beats; 1.0 turns zooms off
+    max_scale: float = Field(ge=1)  # largest base zoom (lifting a low face, enlarging a small one)
+    # A face smaller than this share of the frame height is zoomed towards it (stage talks
+    # filmed from afar); 0 turns it off.
+    min_face_share: float = Field(default=0.0, ge=0, lt=1)
+
+
+class MotionStyle(BaseModel):
+    """Camera moves on top of the framing: punch-ins at sentences, slow drifts."""
+
+    # Punch-in at a new sentence: zoom_scale_min, or zoom_scale_max on a key point (the hook,
+    # a question, an exclamation, a number). 1.0 for both turns zooms off.
+    zoom_scale_min: float = Field(ge=1)
+    zoom_scale_max: float = Field(ge=1)
     zoom_every_s: float = Field(gt=0)  # at most one zoom per this many output seconds
     zoom_hold_s: float = Field(gt=0)
     zoom_ramp_s: float = Field(ge=0)
+    # Slow push-in / pull-out over a whole segment: "off", "scenery" (scenes and clips with
+    # no face) or "all". The scale moves between drift_scale_min and _max at drift_speed.
+    drift: Literal["off", "scenery", "all"] = "off"
+    drift_scale_min: float = Field(default=1.02, ge=1)
+    drift_scale_max: float = Field(default=1.05, ge=1)
+    drift_speed: float = Field(default=0.006, gt=0)  # scale change per second
+
+    @model_validator(mode="after")
+    def _ranges(self) -> MotionStyle:
+        if self.zoom_scale_max < self.zoom_scale_min:
+            raise ValueError("motion.zoom_scale_max is below zoom_scale_min")
+        if self.drift_scale_max < self.drift_scale_min:
+            raise ValueError("motion.drift_scale_max is below drift_scale_min")
+        return self
+
+
+class TransitionStyle(BaseModel):
+    """How pieces meet. Only where the Reel jumps: between clips, and after a moved hook."""
+
+    kind: Literal["cut", "crossfade", "dip"] = "cut"  # dip = through black
+    duration_ms: int = Field(default=400, ge=0)  # shortened to fit short pieces; tiny = a cut
+    at_clip_changes: bool = True
+    after_hook: bool = False
+
+
+class GraphicsStyle(BaseModel):
+    """Title card, callout marker and caption accents, drawn on the caption canvas."""
+
+    accent_color: str = "#FFD400"  # #RRGGBB, for callouts and accented words
+    title_font_size: int = Field(default=64, gt=0)  # shrunk to fit the safe zone's width
+    title_min_font_size: int = Field(default=40, gt=0)
+    title_max_chars: int = Field(default=22, gt=0)  # per line, two lines at most
+    title_margin_px: int = Field(default=24, ge=0)  # below the top of the safe zone
+    title_in_ms: int = Field(default=300, ge=0)
+    title_hold_ms: int = Field(default=2200, ge=0)
+    title_out_ms: int = Field(default=400, ge=0)
+    callouts: bool = False  # a short bar above captions at key points
+    callout_width_px: int = Field(default=90, gt=0)
+    callout_height_px: int = Field(default=10, gt=0)
+    callout_gap_px: int = Field(default=16, ge=0)
+    accents_per_min: int = Field(default=0, ge=0)  # highlighted word + pop; 0 = none
+    accent_pop: float = Field(default=1.08, ge=1)  # caption scale at the top of the pop
+    accent_pop_ms: int = Field(default=120, ge=0)  # time to grow, and again to settle
+    accent_min_letters: int = Field(default=5, ge=1)  # shorter words (no digits) aren't accented
 
 
 class LLMStyle(BaseModel):
@@ -223,6 +363,18 @@ class WatchStyle(BaseModel):
         return value
 
 
+class EvalStyle(BaseModel):
+    """Settings for `reelbox eval` (the tuning harness)."""
+
+    word_cut_tolerance_ms: float = Field(ge=0)  # a cut this close to a word's edge isn't "inside"
+    silence_lufs: float  # momentary loudness below this is silence (no jump measured there)
+    jitter_deadband: float = Field(ge=0)  # crop moves below this share of its width per frame
+    contact_every_s: float = Field(gt=0)  # contact sheet: one frame every this many seconds
+    contact_tile_width: int = Field(gt=0)  # tile size; height follows 9:16
+    contact_columns: int = Field(gt=0)
+    same_within: float = Field(ge=0)  # before/after: relative changes below this are "same"
+
+
 class Style(BaseModel):
     """The style guide, loaded from config/style.yaml, with a mood's overrides merged in."""
 
@@ -232,17 +384,22 @@ class Style(BaseModel):
     safe_zone: SafeZone
     render: RenderStyle
     framing: FramingStyle
+    motion: MotionStyle
+    transitions: TransitionStyle = Field(default_factory=TransitionStyle)
+    graphics: GraphicsStyle = Field(default_factory=GraphicsStyle)
     llm: LLMStyle
     watch: WatchStyle
+    eval: EvalStyle
     mood: str | None = None  # set by the loader
     base_dir: str = ""  # set by the loader: folder of the style file, for relative paths
 
 
 class Segment(BaseModel):
-    """A kept stretch of the source, in source seconds."""
+    """A kept stretch of the source, in (joined) source seconds."""
 
     start: float = Field(ge=0)
     end: float = Field(ge=0)
+    kind: Literal["speech", "scene"] = "speech"  # scenes are speechless picture, cut at ends only
 
     @model_validator(mode="after")
     def _positive(self) -> Segment:
@@ -264,6 +421,23 @@ class CaptionChunk(BaseModel):
     word_indices: list[int] = Field(min_length=1)  # into Transcript.words
 
 
+class Transition(BaseModel):
+    """A crossfade or dip between segments[after] and segments[after + 1]. The two overlap by
+    `duration_s`, so the Reel is that much shorter (render may shorten it to fit)."""
+
+    after: int = Field(ge=0)
+    kind: Literal["crossfade", "dip"]
+    duration_s: float = Field(gt=0)
+
+
+class Accent(BaseModel):
+    """A highlighted word in captions[chunk]: lines[line].split(" ")[word]."""
+
+    chunk: int = Field(ge=0)
+    line: int = Field(ge=0)
+    word: int = Field(ge=0)
+
+
 class EditPlan(BaseModel):
     """Stored as jobs/<id>/edit_plan.json. Segments are in output order."""
 
@@ -272,6 +446,9 @@ class EditPlan(BaseModel):
     dropped_words: list[int] = Field(default_factory=list)  # fillers removed, Transcript indices
     hook: Segment | None = None  # set by M5
     source: str = "rules"  # "rules" or "llm" (M5)
+    transitions: list[Transition] = Field(default_factory=list)
+    emphasis: list[int] = Field(default_factory=list)  # key-point caption chunks, by index
+    accents: list[Accent] = Field(default_factory=list)
 
     @property
     def duration(self) -> float:
@@ -318,6 +495,15 @@ class Zoom(BaseModel):
     ramp_s: float = Field(ge=0)
 
 
+class Drift(BaseModel):
+    """A slow, steady scale change from scale_from to scale_to between start and end."""
+
+    start: float = Field(ge=0)
+    end: float = Field(ge=0)
+    scale_from: float = Field(ge=1)
+    scale_to: float = Field(ge=1)
+
+
 class Framing(BaseModel):
     """Stored as jobs/<id>/framing.json. Pixel values are in the upright source frame.
 
@@ -333,6 +519,22 @@ class Framing(BaseModel):
     face_target_y: float = 0.5
     base_scale: float = Field(default=1.0, ge=1)
     zooms: list[Zoom] = Field(default_factory=list)
+    drifts: list[Drift] = Field(default_factory=list)
+
+
+class JobFraming(BaseModel):
+    """Stored as jobs/<id>/framing.json: one Framing per clip, in clip order. Path and zoom
+    times are joined source seconds, like every other stage time."""
+
+    clips: list[Framing] = Field(min_length=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _one_clip_file(cls, data: object) -> object:
+        """framing.json from before multi-clip support holds one Framing."""
+        if isinstance(data, dict) and "clips" not in data and "crop" in data:
+            return {"clips": [data]}
+        return data
 
 
 class Output(BaseModel):
@@ -341,3 +543,27 @@ class Output(BaseModel):
     width: int
     height: int
     duration_s: float
+    fps: float | None = None  # None in jobs made before output formats
+
+
+class EvalReport(BaseModel):
+    """Scores for one finished job. Stored as jobs/<id>/evals/<label>.json."""
+
+    job_id: str
+    label: str
+    created_at: datetime = Field(default_factory=utc_now)
+    style_digest: str  # sha256 of the merged style the job was scored with
+    kind: str  # "final" or "preview"
+    hard: dict[str, bool]  # SPEC checks: pass or fail
+    metrics: dict[str, float]  # soft numbers for tuning; ones that can't be computed are left out
+    skipped: list[str] = Field(default_factory=list)  # checks left out, with the reason
+
+
+class ClipSet(BaseModel):
+    """A tuning set (tuning/clips.yaml): finished jobs to score, kept apart as tune / held out.
+
+    Lists job ids only; the recordings stay local and are never committed."""
+
+    jobs_dir: str | None = None  # default: the --jobs-dir given to reelbox
+    tune: list[str] = Field(min_length=1)
+    held_out: list[str] = Field(default_factory=list)

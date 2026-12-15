@@ -6,18 +6,26 @@ import pytest
 from numpy.typing import NDArray
 
 from reelbox.config import load_style
-from reelbox.contracts import CaptionChunk, EditPlan, MediaInfo, Segment, StageError
+from reelbox.contracts import (
+    CaptionChunk,
+    EditPlan,
+    MediaInfo,
+    Segment,
+    SourceClip,
+    StageError,
+)
 from reelbox.geometry import crop_at
 from reelbox.stages.frame import (
     Face,
     center_crop,
     plan_framing,
+    plan_job_framing,
     plan_zooms,
     smooth_path,
 )
 
 STYLE = load_style(Path("config/style.yaml"))
-FR, ZONE = STYLE.framing, STYLE.safe_zone
+FR, ZONE, MO = STYLE.framing, STYLE.safe_zone, STYLE.motion
 PLAN = EditPlan(segments=[Segment(start=0, end=8)], captions=[])
 
 
@@ -99,7 +107,7 @@ def test_low_face_is_lifted_with_a_small_zoom(landscape: Path) -> None:
 
 def test_small_head_moves_do_not_move_the_frame() -> None:
     times = [i / 5 for i in range(40)]
-    xs = [500 + (8 if i % 2 else -8) for i in range(40)]  # 16 px jitter, crop 404 wide
+    xs = [500.0 + (8 if i % 2 else -8) for i in range(40)]  # 16 px jitter, crop 404 wide
     path = smooth_path(times, xs, [300.0] * 40, 404, FR)
     assert max(p.x for p in path) - min(p.x for p in path) < 1
 
@@ -117,11 +125,11 @@ def test_zooms_at_sentence_starts_are_spaced() -> None:
     chunks = [CaptionChunk(start=i * 2.0, end=i * 2.0 + 1.9, lines=[f"Point {i}."],
                            word_indices=[i]) for i in range(10)]
     plan = EditPlan(segments=[Segment(start=0, end=20)], captions=chunks)
-    zooms = plan_zooms(plan, FR)
+    zooms = plan_zooms(plan, MO)
     assert zooms and zooms[0].start == 0
     gaps = [b.start - a.start for a, b in zip(zooms, zooms[1:], strict=False)]
-    assert all(g >= FR.zoom_every_s for g in gaps)
-    off = plan_zooms(plan, FR.model_copy(update={"zoom_scale": 1.0}))
+    assert all(g >= MO.zoom_every_s for g in gaps)
+    off = plan_zooms(plan, MO.model_copy(update={"zoom_scale_min": 1.0, "zoom_scale_max": 1.0}))
     assert off == []
 
 
@@ -175,3 +183,121 @@ def test_real_yunet_follows_a_moving_face(tmp_path: Path) -> None:
     assert f.method == "face", result.warnings
     start, end = crop_at(f, 0.5, with_zooms=False), crop_at(f, 7.5, with_zooms=False)
     assert end.x - start.x > 300  # the crop moved right with the face
+
+
+class TinyFaces:
+    """A distant passer-by: a confident face only a few pixels tall, moving around."""
+
+    def __init__(self) -> None:
+        self.n = 0
+
+    def detect(self, frame: NDArray[np.uint8]) -> list[Face]:
+        h, w = frame.shape[:2]
+        self.n += 1
+        return [Face(x=(0.2 + 0.05 * (self.n % 10)) * w, y=0.5 * h, w=0.01 * w, h=0.02 * h,
+                     score=0.95)]
+
+
+def test_faces_under_min_face_px_give_the_steady_fallback(landscape: Path) -> None:
+    result = plan_framing(media(1280, 720), landscape, PLAN, FR, ZONE, TinyFaces())
+    assert result.framing.method == "center" and result.framing.path == []
+    assert crop_at(result.framing, 1.0) == crop_at(result.framing, 6.0)  # no jitter
+    assert "found in only 0%" in result.warnings[0]
+
+
+def test_each_clip_is_framed_on_its_own(landscape: Path) -> None:
+    clips = [
+        SourceClip(path=str(landscape), name="a", hash="a" * 64, media=media(1280, 720)),
+        SourceClip(path=str(landscape), name="b", hash="b" * 64,
+                   media=media(1280, 720, rotation=90)),
+        SourceClip(path=str(landscape), name="c", hash="c" * 64, media=media(1280, 720)),
+    ]
+    bounds = [(0.0, 8.0), (8.0, 16.0), (16.0, 24.0)]
+    plan = EditPlan(
+        segments=[Segment(start=0.5, end=7.5), Segment(start=9.0, end=15.0, kind="scene")],
+        captions=[CaptionChunk(start=1.0, end=3.0, lines=["Hi."], word_indices=[0])],
+    )
+    calls: list[int] = []
+
+    class Counting(ScriptedDetector):
+        def detect(self, frame: NDArray[np.uint8]) -> list[Face]:
+            calls.append(1)
+            return super().detect(frame)
+
+    framing, warnings = plan_job_framing(clips, bounds, plan, FR, ZONE,
+                                         Counting(lambda t: (0.5, 0.4)), MO)
+    a, b, c = framing.clips
+    assert a.method == "face" and a.path[0].t == pytest.approx(0.0)
+    assert b.method == "face" and b.path[0].t == pytest.approx(8.0)  # joined time
+    assert (b.source_width, b.source_height) == (720, 1280)  # the phone clip stands upright
+    assert c.method == "center" and c.path == []  # not in the plan: no face search
+    assert [z.start for z in a.zooms] == [1.0] and b.zooms == [] and c.zooms == []
+    assert len(calls) == 2 * 8 * FR.sample_fps
+
+
+def _drift_plan() -> tuple[EditPlan, list[tuple[float, float]]]:
+    bounds = [(0.0, 30.0), (30.0, 60.0)]
+    segments = [Segment(start=1.0, end=9.0), Segment(start=9.5, end=20.0),  # one piece
+                Segment(start=31.0, end=37.0, kind="scene"), Segment(start=40.0, end=58.0)]
+    return EditPlan(segments=segments, captions=[]), bounds
+
+
+def test_serene_drift_stays_within_its_range() -> None:
+    from reelbox.stages.frame import plan_drifts
+
+    serene = load_style(mood="serene").motion
+    plan, bounds = _drift_plan()
+    drifts = plan_drifts(plan, bounds, 0, False, serene)
+    drifts += plan_drifts(plan, bounds, 1, False, serene)
+    assert drifts
+    for d in drifts:
+        for scale in (d.scale_from, d.scale_to):
+            assert serene.drift_scale_min - 1e-9 <= scale <= serene.drift_scale_max + 1e-9
+        rate = abs(d.scale_to - d.scale_from) / (d.end - d.start)
+        assert rate <= serene.drift_speed + 1e-6
+    # continuous across the cut inside a piece: the next drift starts where the last ended
+    first_piece = [d for d in drifts if d.start < 20.0]
+    for a, b in zip(first_piece, first_piece[1:], strict=False):
+        assert b.scale_from == pytest.approx(a.scale_to, abs=1e-6)
+    # "scenery" moves only scenes and centre-cropped clips
+    scenery = serene.model_copy(update={"drift": "scenery"})
+    only = plan_drifts(plan, bounds, 1, False, scenery)
+    assert only and all(31.0 <= d.start < 37.0 for d in only)
+    assert plan_drifts(plan, bounds, 0, False, serene.model_copy(update={"drift": "off"})) == []
+
+
+def test_crisp_micro_zooms_stay_within_their_range() -> None:
+    crisp = load_style(mood="crisp").motion
+    texts = ["Here is the plan.", "Why does it work?", "It saves 30 minutes.", "That is all.",
+             "We ship it today!", "Then we rest."]
+    chunks = [CaptionChunk(start=i * 5.0, end=i * 5.0 + 4.0, lines=[t], word_indices=[i])
+              for i, t in enumerate(texts)]
+    plan = EditPlan(segments=[Segment(start=0, end=30)], captions=chunks, emphasis=[1, 2, 4])
+    zooms = plan_zooms(plan, crisp)
+    assert len(zooms) >= 4
+    assert all(crisp.zoom_scale_min <= z.scale <= crisp.zoom_scale_max for z in zooms)
+    assert all(1.08 <= z.scale <= 1.14 for z in zooms)
+    by_start = {z.start: z.scale for z in zooms}
+    assert by_start[5.0] == crisp.zoom_scale_max and by_start[0.0] == crisp.zoom_scale_min
+
+
+def test_a_small_face_gets_a_gentle_base_zoom(landscape: Path) -> None:
+    from reelbox.contracts import CropBox
+    from reelbox.stages.frame import size_scale
+
+    crop = CropBox(x=0, y=0, width=1080, height=1920)
+    assert size_scale([0.03 * 1920] * 9, crop, FR) == FR.max_scale  # tiny: capped
+    assert size_scale([0.05 * 1920] * 9, crop, FR) == pytest.approx(FR.min_face_share / 0.05)
+    assert size_scale([0.2 * 1920] * 9, crop, FR) == 1.0  # big enough
+    assert size_scale([], crop, FR) == 1.0
+    assert size_scale([10.0], crop, FR.model_copy(update={"min_face_share": 0.0})) == 1.0
+
+    class Small(ScriptedDetector):
+        def detect(self, frame: NDArray[np.uint8]) -> list[Face]:
+            return [f.__class__(x=f.x, y=f.y, w=f.w / 4, h=f.h / 4, score=f.score)
+                    for f in super().detect(frame)]
+
+    near = FR.model_copy(update={"min_face_px": 10})  # 32 px faces aren't passers-by here
+    result = plan_framing(media(1280, 720), landscape, PLAN, near, ZONE,
+                          Small(lambda t: (0.5, 0.35)))
+    assert result.framing.base_scale > 1.0  # 4.5% of the height -> zoomed in

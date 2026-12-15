@@ -12,13 +12,16 @@ from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
 
-from reelbox.config import load_style
+from reelbox import evaluate
+from reelbox.config import load_clip_set, load_style
 from reelbox.contracts import (
     CachedPick,
     EditPlan,
-    Framing,
+    EvalReport,
     Job,
+    JobFraming,
     JobStatus,
+    PacingStyle,
     StageError,
     StageRecord,
     StoryPick,
@@ -29,7 +32,8 @@ from reelbox.contracts import (
 from reelbox.llm import LLMClient, LLMError
 from reelbox.stages import frame, ingest, plan, render, transcribe
 from reelbox.store import job_dir, list_jobs, load_artifact, load_job, save_artifact, save_job
-from reelbox.watch import FolderWatcher, move_to_done
+from reelbox.timeline import clip_bounds, output_duration, overlaps
+from reelbox.watch import FolderWatcher, move_to_done, videos_in
 
 DEFAULT_JOBS_DIR = Path("jobs")
 DEFAULT_OUT_DIR = Path("out")
@@ -42,6 +46,8 @@ class StageContext:
     out_dir: Path = DEFAULT_OUT_DIR
     preview: bool = False
     refresh_llm: bool = False
+    resolution: str | None = None  # --resolution, else the job's, else the style's
+    fps: str | None = None  # --fps (30, 60, source), else the job's, else the style's
 
     def folder(self, job: Job) -> Path:
         return job_dir(self.jobs_root, job.id)
@@ -72,9 +78,18 @@ def _stage_ingest(job: Job, ctx: StageContext) -> list[str]:
     return []
 
 
+def _ensure_media(job: Job) -> None:
+    """Jobs from before multi-clip support (or reruns from a later stage) need clip lengths."""
+    if job.media is None or any(clip.media is None for clip in job.sources):
+        job.media = ingest.check_input(job)
+
+
 def _stage_transcribe(job: Job, ctx: StageContext) -> list[str]:
+    _ensure_media(job)
+    clips = [(Path(c.path), c.media.duration_s if c.media else 0.0,
+              bool(c.media and c.media.has_audio)) for c in job.sources]
     result = transcribe.transcribe(
-        ctx.folder(job), Path(job.source_path), ctx.style.transcription, make_transcriber(ctx.style)
+        ctx.folder(job), clips, ctx.style.transcription, make_transcriber(ctx.style)
     )
     return result.warnings
 
@@ -87,20 +102,28 @@ def _load[M: BaseModel](folder: Path, name: str, model: type[M], stage: str) -> 
 
 
 def _stage_plan(job: Job, ctx: StageContext) -> list[str]:
+    _ensure_media(job)
     folder = ctx.folder(job)
     transcript = _load(folder, transcribe.TRANSCRIPT_FILE, Transcript, "transcribe")
-    rules = plan.plan_edit(transcript, ctx.style.pacing, ctx.style.captions)
-    result, notes = (None, []) if not ctx.style.llm.enabled else _story_plan(
-        folder, transcript, ctx
-    )
-    if result is None:
-        result = rules
-    save_artifact(folder, plan.PLAN_FILE, result.plan)
+    bounds = clip_bounds(job.sources)
+    scenes = plan.find_scenes(transcript, bounds, ctx.style.pacing)
+    pacing = plan.speech_pacing(ctx.style.pacing, scenes)  # leaves the scenes their minimum
+    result: plan.PlanResult | None = None
+    notes: list[str] = []
+    if transcript.words:
+        if ctx.style.llm.enabled:
+            result, notes = _story_plan(folder, transcript, ctx, pacing)
+        if result is None:
+            result = plan.plan_edit(transcript, pacing, ctx.style.captions)
+    result = plan.with_scenes(result, scenes, bounds, transcript, ctx.style.pacing,
+                              ctx.style.captions.min_duration_s)
+    edit = plan.with_look(result.plan, bounds, ctx.style.transitions, ctx.style.graphics)
+    save_artifact(folder, plan.PLAN_FILE, edit)
     return notes + result.warnings
 
 
 def _story_plan(
-    folder: Path, transcript: Transcript, ctx: StageContext
+    folder: Path, transcript: Transcript, ctx: StageContext, pacing: PacingStyle
 ) -> tuple[plan.PlanResult | None, list[str]]:
     """Ask the LLM for the hook and story (or reuse its cached answer).
 
@@ -110,7 +133,7 @@ def _story_plan(
     sentences = plan.split_sentences(transcript.words)
     if len(sentences) < 2:
         return None, []  # nothing to choose between
-    system, user = plan.story_prompt(transcript, sentences, style.pacing)
+    system, user = plan.story_prompt(transcript, sentences, pacing)
     model = style.llm.plan_model
     digest = hashlib.sha256("\0".join([model, system, user]).encode()).hexdigest()
     pick: StoryPick | None = None
@@ -134,7 +157,7 @@ def _story_plan(
         except ValidationError:
             return None, [f"The model's hook pick was not in the expected form. {fallback}"]
     try:
-        result = plan.plan_story(transcript, style.pacing, style.captions, pick)
+        result = plan.plan_story(transcript, pacing, style.captions, pick)
     except plan.PickError as err:
         return None, [f"The model's hook pick can't be used: {err} {fallback}"]
     if fresh:
@@ -144,16 +167,15 @@ def _story_plan(
 
 
 def _stage_frame(job: Job, ctx: StageContext) -> list[str]:
-    if job.media is None:
-        job.media = ingest.check_input(job)
+    _ensure_media(job)
     folder = ctx.folder(job)
     edit = _load(folder, plan.PLAN_FILE, EditPlan, "plan")
-    result = frame.plan_framing(
-        job.media, Path(job.source_path), edit, ctx.style.framing, ctx.style.safe_zone,
-        make_face_detector(ctx.style),
+    framing, warnings = frame.plan_job_framing(
+        job.sources, clip_bounds(job.sources), edit, ctx.style.framing, ctx.style.safe_zone,
+        make_face_detector(ctx.style), ctx.style.motion,
     )
-    save_artifact(folder, frame.FRAMING_FILE, result.framing)
-    return result.warnings
+    save_artifact(folder, frame.FRAMING_FILE, framing)
+    return warnings
 
 
 def output_path(job: Job, ctx: StageContext) -> Path:
@@ -161,14 +183,24 @@ def output_path(job: Job, ctx: StageContext) -> Path:
 
 
 def _stage_render(job: Job, ctx: StageContext) -> list[str]:
+    _ensure_media(job)
     folder = ctx.folder(job)
     edit = _load(folder, plan.PLAN_FILE, EditPlan, "plan")
-    framing = _load(folder, frame.FRAMING_FILE, Framing, "frame")
+    framing = _load(folder, frame.FRAMING_FILE, JobFraming, "frame")
+    kept = job.output_format
+    fmt, notes = render.output_format(
+        ctx.style, job.media,
+        ctx.resolution or (kept.resolution if kept else None),
+        ctx.fps or (f"{kept.fps:g}" if kept else None),
+    )
+    if not ctx.preview:
+        job.output_format = fmt
     result = render.render(
-        folder, Path(job.source_path), edit, framing, ctx.style, output_path(job, ctx), ctx.preview
+        folder, job.sources, edit, framing, ctx.style, output_path(job, ctx), ctx.preview,
+        fmt=fmt, title=job.title,
     )
     job.output = result.output
-    return result.warnings
+    return (notes if not ctx.preview else []) + result.warnings
 
 
 # Stages in run order.
@@ -240,20 +272,77 @@ def _report(job: Job) -> int:
 
 
 def _context(args: argparse.Namespace, mood: str | None) -> StageContext:
-    return StageContext(
+    ctx = StageContext(
         jobs_root=args.jobs_dir, style=load_style(args.style, mood), out_dir=args.out_dir,
         preview=getattr(args, "preview", False),
         refresh_llm=getattr(args, "refresh_llm", False),
+        resolution=getattr(args, "resolution", None),
+        fps=getattr(args, "fps", None),
     )
+    if ctx.resolution or ctx.fps:  # a wrong flag stops before any work
+        render.output_format(ctx.style, None, ctx.resolution, ctx.fps)
+    return ctx
 
 
-def make_reel(video: Path, args: argparse.Namespace, new_version: bool = False,
-              watching: bool = False) -> int:
-    """Make (or finish) the Reel for one recording. Shared by `run` and `watch`."""
+# Replaced in tests: whether someone is at a terminal to answer questions.
+def _is_terminal() -> bool:
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _choose(question: str, options: list[tuple[str, str]], default: str) -> str:
+    """Ask until the answer is an option's number or name; Enter takes the default."""
+    print(question)
+    for i, (name, label) in enumerate(options, 1):
+        print(f"  [{i}] {label}" + ("  (default)" if name == default else ""))
+    names = [name for name, _ in options]
+    while True:
+        answer = input(f"Choice [{names.index(default) + 1}]: ").strip().lower()
+        if not answer:
+            return default
+        if answer.isdigit() and 1 <= int(answer) <= len(options):
+            return names[int(answer) - 1]
+        if answer in names:
+            return answer
+        print(f"  Please type a number from 1 to {len(options)}.")
+
+
+def _ask_format(ctx: StageContext) -> bool:
+    """Ask for size and frame rate once, up front. False if the person cancelled."""
+    r = ctx.style.render
+    sizes = [(name, f"{name}  {s.width}x{s.height}") for name, s in r.resolutions.items()]
+    rates = [("30", "30 fps"), ("60", "60 fps (smoother, bigger file)"),
+             ("source", "same as the recording")]
+    default_fps = str(r.fps) if str(r.fps) in {n for n, _ in rates} else rates[0][0]
+    try:
+        ctx.resolution = _choose("Output size?", sizes, r.resolution)
+        ctx.fps = _choose("Frame rate?", rates, default_fps)
+    except (EOFError, KeyboardInterrupt):
+        print("\nCancelled.")
+        return False
+    return True
+
+
+def _should_ask(ctx: StageContext, watching: bool) -> bool:
+    return not watching and not ctx.preview and not ctx.resolution and not ctx.fps \
+        and _is_terminal()
+
+
+def _title(args: argparse.Namespace, kept: str | None) -> str | None:
+    """--title wins (an empty one removes the title card); else the job keeps its title."""
+    given: str | None = getattr(args, "title", None)
+    if given is None:
+        return kept
+    return " ".join(given.split()) or None
+
+
+def make_reel(video: Path | list[Path], args: argparse.Namespace, new_version: bool = False,
+              watching: bool = False, name: str | None = None) -> int:
+    """Make (or finish) the Reel for one recording, or for clips joined in order.
+    Shared by `run` and `watch`."""
     jobs_root: Path = args.jobs_dir
     try:
         ctx = _context(args, args.mood)
-        result = ingest.create_job(video, jobs_root, new_version=new_version)
+        result = ingest.create_job(video, jobs_root, new_version=new_version, name=name)
         if result.resumed and args.mood is None and result.job.mood:
             ctx = _context(args, result.job.mood)  # an unfinished job keeps its mood
     except StageError as err:
@@ -265,6 +354,9 @@ def make_reel(video: Path, args: argparse.Namespace, new_version: bool = False,
             ctx = _context(args, done.mood)  # the final matches the preview's mood
         same_mood = ctx.style.mood == done.mood
         done.mood = ctx.style.mood
+        done.title = _title(args, done.title)
+        if _should_ask(ctx, watching) and not _ask_format(ctx):
+            return 130
         print(f"Rendering the final Reel for {done.id} (only a preview existed).")
         return _report(run_pipeline(done, ctx, from_stage="render" if same_mood else "plan"))
     if done is not None:
@@ -278,6 +370,9 @@ def make_reel(video: Path, args: argparse.Namespace, new_version: bool = False,
                   f"reelbox --mood {args.mood} run --new-version <video>")
         return 0
     result.job.mood = ctx.style.mood
+    result.job.title = _title(args, result.job.title)
+    if _should_ask(ctx, watching) and not _ask_format(ctx):
+        return 130
     if result.resumed:
         print(f"Picking up unfinished job {result.job.id}.")
     else:
@@ -286,7 +381,9 @@ def make_reel(video: Path, args: argparse.Namespace, new_version: bool = False,
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    return make_reel(Path(args.video), args, new_version=args.new_version)
+    videos = [Path(v) for v in args.video]
+    return make_reel(videos[0] if len(videos) == 1 else videos, args,
+                     new_version=args.new_version)
 
 
 # Replaced in tests, so a watch session needs no real waiting.
@@ -296,16 +393,28 @@ _sleep: Callable[[float], None] = time.sleep
 
 def _put_away(video: Path, done_dir: Path, jobs_root: Path) -> None:
     """Move a finished recording into the done folder; jobs that read it follow it there."""
-    old = str(video.resolve())
+    old = video.resolve()
     try:
-        moved = move_to_done(video, done_dir)
+        moved = move_to_done(video, done_dir).resolve()
     except OSError as err:
         print(f"  Couldn't move {video.name} to {done_dir.name}/ ({err.strerror or err}); "
               "it stays where it is.")
         return
+
+    def follow(path: str) -> str:
+        p = Path(path)
+        if p == old:
+            return str(moved)
+        if p.is_relative_to(old):  # a clip inside a moved folder
+            return str(moved / p.relative_to(old))
+        return path
+
     for job in list_jobs(jobs_root):
-        if job.source_path == old:
-            job.source_path = str(moved.resolve())
+        paths = [job.source_path, *(c.path for c in job.sources)]
+        if any(follow(p) != p for p in paths):
+            job.source_path = follow(job.source_path)
+            for clip in job.sources:
+                clip.path = follow(clip.path)
             save_job(jobs_root, job)
     print(f"  Moved to {done_dir.name}/{moved.name}")
 
@@ -316,11 +425,12 @@ def cmd_watch(args: argparse.Namespace) -> int:
         print(f"Can't watch {folder}: it isn't a folder.", file=sys.stderr)
         return 1
     try:
-        settings = load_style(args.style, args.mood).watch
+        settings = _context(args, args.mood).style.watch  # checks --resolution/--fps too
     except StageError as err:
         print(f"Can't start: {err}", file=sys.stderr)
         return 1
-    watcher = FolderWatcher(folder, settings.settle_s, clock=_clock)
+    skip = (settings.done_folder,) if settings.done_folder else ()
+    watcher = FolderWatcher(folder, settings.settle_s, clock=_clock, skip=skip)
     if args.once:
         print(f"Making Reels from the recordings in {folder}.")
     else:
@@ -331,7 +441,12 @@ def cmd_watch(args: argparse.Namespace) -> int:
             for video in watcher.poll():
                 print(f"\n{video.name}:")
                 try:
-                    code = make_reel(video, args, watching=True)
+                    if video.is_dir():  # a subfolder of clips makes one Reel
+                        clips = videos_in(video)
+                        print(f"  {len(clips)} clip(s): " + ", ".join(c.name for c in clips))
+                        code = make_reel(clips, args, watching=True, name=video.name)
+                    else:
+                        code = make_reel(video, args, watching=True)
                 except Exception as err:  # the job is saved as needs_attention; keep watching
                     print(f"  Failed unexpectedly: {err!r}. See: reelbox status")
                     code = 1
@@ -365,8 +480,10 @@ def cmd_rerun(args: argparse.Namespace) -> int:
         if args.from_stage in ("frame", "render"):
             print("  Pacing and captions change only from the plan stage: --from plan")
     job.mood = ctx.style.mood
-    if not Path(job.source_path).is_file():
-        print(f"The recording for {job.id} is gone: {job.source_path}", file=sys.stderr)
+    job.title = _title(args, job.title)
+    missing = [c.path for c in job.sources if not Path(c.path).is_file()]
+    if missing:
+        print(f"The recording for {job.id} is gone: {missing[0]}", file=sys.stderr)
         return 1
     return _report(run_pipeline(job, ctx, from_stage=args.from_stage))
 
@@ -389,6 +506,98 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _fmt(value: float | bool | None) -> str:
+    if value is None:
+        return "-"
+    if isinstance(value, bool):
+        return "pass" if value else "FAIL"
+    return f"{value:g}"
+
+
+def _score(job_id: str, jobs_root: Path, args: argparse.Namespace, label: str,
+           sheet: bool) -> tuple[EvalReport, Path]:
+    try:
+        job = load_job(jobs_root, job_id)
+    except FileNotFoundError:
+        raise StageError(f"No job called {job_id}.", "List jobs with: reelbox status") from None
+    style = load_style(args.style, args.mood or job.mood)
+    folder = job_dir(jobs_root, job.id)
+    report = evaluate.evaluate(job, folder, style, label)
+    evaluate.save_report(folder, report)
+    if sheet and job.output is not None:
+        files = evaluate.load_files(folder)
+        fps = evaluate.reel_shape(job, style)[2]
+        bounds = clip_bounds(job.sources)
+        segments = render.snap_segments(files.plan.segments, fps, bounds)
+        shift = overlaps(segments, files.plan.transitions, bounds, fps)
+        evaluate.contact_sheet(
+            Path(job.output.path), evaluate.cut_times(segments, shift),
+            min(output_duration(segments, shift), job.output.duration_s), fps, style.eval,
+            folder / evaluate.EVALS_DIR / f"{label}.png",
+        )
+    return report, folder
+
+
+def _eval_one(args: argparse.Namespace, label: str) -> int:
+    jobs_root: Path = args.jobs_dir
+    report, folder = _score(args.job_id, jobs_root, args, label, sheet=not args.no_sheet)
+    passed = sum(report.hard.values())
+    print(f"Evaluated {report.job_id} as '{label}' "
+          f"({report.kind}, style {report.style_digest[:12]}).")
+    if args.against:
+        before = evaluate.load_report(folder, args.against)
+        style = load_style(args.style, args.mood or load_job(jobs_root, report.job_id).mood)
+        rows = evaluate.compare(before, report, style.eval.same_within)
+        print(f"  {'':<24}{args.against:>12}{label:>16}")
+        for row in rows:
+            mark = {"better": "  better", "worse": "  WORSE"}.get(row.verdict, f"  {row.verdict}")
+            print(f"  {row.name:<24}{_fmt(row.before):>12}{_fmt(row.after):>16}{mark}")
+    else:
+        print(f"  Hard checks: {passed}/{len(report.hard)} passed")
+        for name, ok in report.hard.items():
+            print(f"    {_fmt(ok):<5} {name}")
+        print("  Metrics:")
+        for name, value in report.metrics.items():
+            print(f"    {name:<24}{value:g}")
+    for note in report.skipped:
+        print(f"  Skipped {note}")
+    print(f"  Saved in {folder / evaluate.EVALS_DIR}")
+    return 0 if passed == len(report.hard) else 1
+
+
+def _eval_set(args: argparse.Namespace, label: str) -> int:
+    clips = load_clip_set(args.set)
+    jobs_root = Path(clips.jobs_dir) if clips.jobs_dir else args.jobs_dir
+    groups = {"tune": clips.tune, "held_out": clips.held_out}
+    totals = evaluate.evaluate_set(
+        {k: v for k, v in groups.items() if v},
+        lambda job_id: _score(job_id, jobs_root, args, label, sheet=False)[0],
+    )
+    names = sorted({n for t in totals.values() for n in t.means})
+    print(f"Evaluated the set {args.set.name} as '{label}'.")
+    print(f"  {'':<24}" + "".join(f"{g:>12}" for g in totals))
+    print(f"  {'jobs':<24}" + "".join(f"{t.jobs:>12}" for t in totals.values()))
+    print(f"  {'hard checks passed':<24}"
+          + "".join(f"{f'{t.hard_passed}/{t.hard_total}':>12}" for t in totals.values()))
+    for name in names:
+        print(f"  {name:<24}" + "".join(
+            f"{_fmt(t.means.get(name)):>12}" for t in totals.values()))
+    failed = any(t.hard_passed < t.hard_total for t in totals.values())
+    return 1 if failed else 0
+
+
+def cmd_eval(args: argparse.Namespace) -> int:
+    if bool(args.job_id) == bool(args.set):
+        print("Give a job id or --set <file>, not both.", file=sys.stderr)
+        return 2
+    label = args.label or evaluate.default_label()
+    try:
+        return _eval_set(args, label) if args.set else _eval_one(args, label)
+    except StageError as err:
+        print(f"Can't evaluate: {err}", file=sys.stderr)
+        return 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="reelbox", description="Raw recordings in, Reels out.")
     parser.add_argument("--jobs-dir", type=Path, default=DEFAULT_JOBS_DIR,
@@ -403,13 +612,20 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     run = sub.add_parser("run", help="make a Reel from a recording")
-    run.add_argument("video")
+    run.add_argument("video", nargs="+",
+                     help="a recording, or several clips joined into one Reel in this order")
     run.add_argument("--new-version", action="store_true",
                      help="make a new version even if this recording was already done")
     run.add_argument("--preview", action="store_true",
                      help="fast low-resolution render into the job folder")
     run.add_argument("--refresh-llm", action="store_true",
                      help="ask the model again instead of reusing its saved answer")
+    run.add_argument("--resolution", default=None,
+                     help="output size: 1080p, 2k or 4k (default: render.resolution in the style)")
+    run.add_argument("--fps", default=None, choices=list(render.FPS_CHOICES),
+                     help="frame rate: 30, 60 or source (default: render.fps in the style)")
+    run.add_argument("--title", default=None,
+                     help="title card shown at the start, e.g. \"Stuttgart in winter\"")
     run.set_defaults(func=cmd_run)
 
     rerun = sub.add_parser("rerun", help="run a job again, optionally from one stage")
@@ -419,6 +635,12 @@ def build_parser() -> argparse.ArgumentParser:
                        help="fast low-resolution render into the job folder")
     rerun.add_argument("--refresh-llm", action="store_true",
                        help="ask the model again instead of reusing its saved answer")
+    rerun.add_argument("--resolution", default=None,
+                     help="output size: 1080p, 2k or 4k (default: render.resolution in the style)")
+    rerun.add_argument("--fps", default=None, choices=list(render.FPS_CHOICES),
+                     help="frame rate: 30, 60 or source (default: render.fps in the style)")
+    rerun.add_argument("--title", default=None,
+                       help="change the title card (\"\" removes it); --from render is enough")
     rerun.set_defaults(func=cmd_rerun)
 
     watch = sub.add_parser("watch", help="make a Reel from each new recording in a folder")
@@ -429,7 +651,22 @@ def build_parser() -> argparse.ArgumentParser:
                        help="fast low-resolution renders into the job folders")
     watch.add_argument("--refresh-llm", action="store_true",
                        help="ask the model again instead of reusing its saved answers")
+    watch.add_argument("--resolution", default=None,
+                     help="output size: 1080p, 2k or 4k (default: render.resolution in the style)")
+    watch.add_argument("--fps", default=None, choices=list(render.FPS_CHOICES),
+                     help="frame rate: 30, 60 or source (default: render.fps in the style)")
     watch.set_defaults(func=cmd_watch)
+
+    ev = sub.add_parser("eval", help="score a finished job (or a tuning set) for tuning")
+    ev.add_argument("job_id", nargs="?")
+    ev.add_argument("--label", default=None,
+                    help="name for this score, e.g. baseline (default: date and time)")
+    ev.add_argument("--against", default=None,
+                    help="compare with an earlier score of the same job, by its label")
+    ev.add_argument("--set", type=Path, default=None,
+                    help="score every job in a tuning set file (tune / held_out)")
+    ev.add_argument("--no-sheet", action="store_true", help="skip the contact sheet")
+    ev.set_defaults(func=cmd_eval)
 
     status = sub.add_parser("status", help="list jobs and their status")
     status.add_argument("job_id", nargs="?")

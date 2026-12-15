@@ -87,27 +87,69 @@ def merge_echoes(words: list[Word], style: TranscriptionStyle) -> list[Word]:
     return out
 
 
+FRAME_S = 0.01  # loudness frames for tighten_words
+
+
+def tighten_words(
+    words: list[Word], samples: NDArray[np.float32], rate: int, style: TranscriptionStyle
+) -> list[Word]:
+    """Trim silence off word edges. Whisper (medium most) lets words run on into the pause
+    after them, which hides the pause from the cutter. A 10 ms frame is silence when it is
+    less than `trim_floor_margin_db` above the room's noise floor (10th percentile frame),
+    and in any case at least `trim_below_db` under the speech level (95th percentile).
+    Words only shrink, never below `trim_min_word_ms`."""
+    if style.trim_below_db <= 0 or not words or len(samples) == 0:
+        return words
+    hop = max(1, int(rate * FRAME_S))
+    frames = len(samples) // hop
+    if frames == 0:
+        return words
+    power = (samples[: frames * hop].reshape(frames, hop).astype(np.float64) ** 2).mean(axis=1)
+    level = 10 * np.log10(power + 1e-12)
+    speech, floor = np.percentile(level, 95), np.percentile(level, 10)
+    loud = level >= min(floor + style.trim_floor_margin_db, speech - style.trim_below_db)
+    keep = max(1, round(style.trim_min_word_ms / 1000 / FRAME_S))  # frames
+    out = []
+    for w in words:
+        a, b = int(w.start / FRAME_S), min(frames, int(np.ceil(w.end / FRAME_S)))
+        if b - a <= keep or not loud[a:b].any():  # short, or no sound to snap to: as is
+            out.append(w)
+            continue
+        while not loud[a] and b - a > keep:
+            a += 1
+        while not loud[b - 1] and b - a > keep:
+            b -= 1
+        start, end = max(w.start, a * FRAME_S), min(w.end, b * FRAME_S)
+        out.append(w.model_copy(update={"start": start, "end": end}))
+    return out
+
+
 def transcribe(
-    job_dir: Path, source: Path, style: TranscriptionStyle, backend: Transcriber
+    job_dir: Path, source: Path | list[tuple[Path, float, bool]], style: TranscriptionStyle,
+    backend: Transcriber,
 ) -> TranscribeResult:
-    wav = media.extract_audio(source, job_dir / AUDIO_FILE)
+    """Transcribe one recording, or clips joined as (path, length, has audio): word times are
+    then on the joined timeline. No speech is not an error: scenery clips have none."""
+    clips = source if isinstance(source, list) else None
+    if clips is None:
+        assert isinstance(source, Path)
+        wav = media.extract_audio(source, job_dir / AUDIO_FILE)
+    else:
+        wav = media.extract_joined_audio(clips, job_dir / AUDIO_FILE)
     samples, rate = media.load_pcm16(wav)
     out = backend.transcribe(samples, rate)
-    if not out.words:
-        raise StageError(
-            f"No speech found in {source.name}.",
-            "Check the microphone was on and close enough, then record again.",
-        )
     transcript = Transcript(
         language=out.language,
         language_probability=out.language_probability,
         duration_s=len(samples) / rate,
         backend=backend.name,
         model=backend.model,
-        words=merge_echoes(out.words, style),
+        words=tighten_words(merge_echoes(out.words, style), samples, rate, style),
     )
     warnings = []
-    if transcript.language not in style.languages:
+    if not transcript.words:
+        warnings.append("No speech found, so the Reel is made from the picture only.")
+    elif transcript.language not in style.languages:
         allowed = ", ".join(style.languages)
         warnings.append(
             f"Detected language '{transcript.language}', not one of yours ({allowed}). "

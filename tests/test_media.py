@@ -40,3 +40,25 @@ def test_extract_audio_makes_16k_mono_samples(clips: dict[str, Path], tmp_path: 
 def test_extract_audio_reports_failure(clips: dict[str, Path], tmp_path: Path) -> None:
     with pytest.raises(StageError, match="Couldn't extract audio"):
         media.extract_audio(clips["silent"], tmp_path / "audio.wav")
+
+
+def test_cut_audio_measures_as_loud_as_the_whole_steady_tone(
+    clips: dict[str, Path], tmp_path: Path
+) -> None:
+    # Short segments of a steady tone are as loud as the whole tone. A zero fade once
+    # meant afade's 1 s default, which made the measurement 3 dB too quiet.
+    whole = media.measure_loudness(clips["ok"], tmp_path)
+    cuts = [media.Cut(clips["ok"], s, e) for s, e in [(0.2, 1.2), (1.5, 2.7), (3.0, 4.4)]]
+    for fade in (0.0, 0.012):
+        cut = media.measure_cuts(cuts, tmp_path, fade)
+        assert cut.integrated == pytest.approx(whole.integrated, abs=0.3)
+
+
+def test_momentary_loudness_and_frame_grab(clips: dict[str, Path]) -> None:
+    timeline = media.momentary_loudness(clips["ok"])
+    assert len(timeline) >= 50 and timeline[0][0] == pytest.approx(0.1, abs=0.01)
+    assert -30 < timeline[30][1] < -10  # the steady test tone
+    full = media.loudness_timeline(clips["ok"])
+    assert len(full) == len(timeline) and full[40][2] == pytest.approx(full[40][1], abs=1.0)
+    frame = media.grab_frame(clips["ok"], 2.0, 64, 36)
+    assert frame.shape == (36, 64, 3)

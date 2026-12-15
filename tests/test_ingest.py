@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from reelbox.contracts import JobStatus, StageError
-from reelbox.stages.ingest import check_input, create_job
+from reelbox.stages.ingest import check_input, create_job, file_hash
 from reelbox.store import save_job
 
 
@@ -64,9 +64,18 @@ def test_check_input_accepts_good_clip(clips: dict[str, Path], tmp_path: Path) -
     assert info.has_audio and info.duration_s > 5
 
 
-@pytest.mark.parametrize(("name", "message"), [("silent", "no audio"), ("short", "only")])
-def test_check_input_refuses_unusable_clips(
-    clips: dict[str, Path], tmp_path: Path, name: str, message: str
-) -> None:
-    with pytest.raises(StageError, match=message):
-        check_input(create_job(clips[name], tmp_path).job)
+def test_check_input_refuses_too_short_clips(clips: dict[str, Path], tmp_path: Path) -> None:
+    with pytest.raises(StageError, match="only 2.0 s long"):
+        check_input(create_job(clips["short"], tmp_path).job)
+    # Two short clips together are long enough; a clip without sound is fine (scenery).
+    job = create_job([clips["short"], clips["silent"]], tmp_path).job
+    check_input(job)
+    assert [c.media.has_audio for c in job.sources if c.media] == [True, False]
+
+
+def test_clips_in_another_order_are_another_job(clips: dict[str, Path], tmp_path: Path) -> None:
+    a = create_job([clips["ok"], clips["other"]], tmp_path).job
+    b = create_job([clips["other"], clips["ok"]], tmp_path).job
+    assert a.source_hash != b.source_hash and a.source_name == "talk+1"
+    assert [c.name for c in a.sources] == ["talk", "other"]
+    assert create_job([clips["ok"]], tmp_path).job.source_hash == file_hash(clips["ok"])
