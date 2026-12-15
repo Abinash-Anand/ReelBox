@@ -199,6 +199,8 @@ class FasterWhisperBackend:
             beam_size=self._style.beam_size,
             word_timestamps=True,
             condition_on_previous_text=False,
+            vad_filter=self._style.vad,
+            vad_parameters={"min_silence_duration_ms": self._style.vad_min_silence_ms},
         )
         raw = [
             (w.word, float(w.start), float(w.end), float(w.probability))

@@ -135,6 +135,26 @@ def test_real_whisper_gives_word_times(tmp_path: Path, lang: str, text: str) -> 
     assert t.words[-1].end <= t.duration_s + 0.5
 
 
+def test_backend_passes_voice_detection_to_whisper() -> None:
+    """Real wind made Whisper invent words ("Thanks for watching!"); voice detection stops it."""
+    seen: dict[str, object] = {}
+
+    class FakeModel:
+        def transcribe(self, samples: object, **kwargs: object) -> tuple[list[object], object]:
+            seen.update(kwargs)
+            info = type("Info", (), {"language": "en", "language_probability": 0.9})()
+            return [], info
+
+    style = load_style().transcription
+    assert style.vad
+    backend = FasterWhisperBackend(style)
+    backend._model = FakeModel()
+    out = backend.transcribe(np.zeros(16000, dtype=np.float32), 16000)
+    assert out.words == []
+    assert seen["vad_filter"] is True
+    assert seen["vad_parameters"] == {"min_silence_duration_ms": style.vad_min_silence_ms}
+
+
 def test_word_edges_are_trimmed_to_the_sound_never_grown() -> None:
     from reelbox.config import load_style
     from reelbox.contracts import Word

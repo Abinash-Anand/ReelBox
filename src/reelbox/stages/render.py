@@ -195,14 +195,16 @@ def layout_captions(
 
 
 def _wrap_title(text: str, max_chars: int) -> list[str]:
-    """At most two lines; a second line takes the rest."""
+    """One line if it fits, else two lines as even as possible ("Winter evenings" /
+    "in Stuttgart", not "Winter evenings in" / "Stuttgart"). A title too long for two
+    lines puts the rest on the second; the size then shrinks to fit."""
     words = text.split()
-    first: list[str] = []
-    while words and len(" ".join([*first, words[0]])) <= max_chars:
-        first.append(words.pop(0))
-    if not first and words:
-        first.append(words.pop(0))
-    return [" ".join(first)] + ([" ".join(words)] if words else [])
+    if len(words) < 2 or len(text) <= max_chars:
+        return [text]
+    splits = [(" ".join(words[:k]), " ".join(words[k:])) for k in range(1, len(words))]
+    fitting = [s for s in splits if len(s[0]) <= max_chars] or splits[:1]
+    first, rest = min(fitting, key=lambda s: (max(len(s[0]), len(s[1])), -len(s[0])))
+    return [first, rest]
 
 
 def layout_title(text: str, style: Style) -> TitleLayout | None:
@@ -213,7 +215,8 @@ def layout_title(text: str, style: Style) -> TitleLayout | None:
     gfx, cap = style.graphics, style.captions
     zone = safe_box(style.safe_zone)
     font = font_path(style)
-    pad = cap.outline_px + cap.shadow_px
+    outline = cap.outline_px if gfx.title_outline_px is None else gfx.title_outline_px
+    pad = outline + cap.shadow_px + gfx.title_blur
     max_width = (zone.right - zone.left) - 2 * pad
     lines = _wrap_title(_ass_text(text), gfx.title_max_chars)
     size = gfx.title_font_size
@@ -333,9 +336,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     if title is not None:
         center_x = round((title.box.left + title.box.right) / 2)
         text = r"\N".join(title.lines)
+        edge = "" if gfx.title_outline_px is None else f"\\bord{gfx.title_outline_px:g}"
+        edge += f"\\blur{gfx.title_blur:g}" if gfx.title_blur > 0 else ""
         events.append(
             f"Dialogue: 2,{_ass_time(0)},{_ass_time(title.end)},Caption,,0,0,0,,"
-            f"{{\\an8\\pos({center_x},{round(title.box.top)})\\fs{title.font_size}"
+            f"{{\\an8\\pos({center_x},{round(title.box.top)})\\fs{title.font_size}{edge}"
             f"\\fad({gfx.title_in_ms},{gfx.title_out_ms})}}{text}"
         )
     path.write_text(header + "\n".join(events) + "\n", encoding="utf-8")
@@ -387,6 +392,14 @@ def zoom_expression(framing: Framing, segments: list[Segment]) -> str | None:
         return None
     zoom = "1+" + "+".join(terms) if terms else "1"
     return zoom if not drifts else f"({zoom})*(1+{'+'.join(drifts)})"
+
+
+def audio_style(plan: EditPlan, render: RenderStyle) -> RenderStyle:
+    """Speech is levelled to `loudness_lufs`; a Reel without speech (no captions) keeps its
+    background sound at `ambient_lufs`, so it stays soft under a song added in Instagram."""
+    if plan.captions or render.ambient_lufs is None:
+        return render
+    return render.model_copy(update={"loudness_lufs": render.ambient_lufs})
 
 
 def level_ok(level: media.LoudnessStats, render: RenderStyle) -> bool:
@@ -589,6 +602,7 @@ def render(
         upscaled = [w for k in used if (w := upscale_warning(framings[k], fmt, style))]
         warnings += upscaled[:1]
     target = job_dir / PREVIEW_FILE if preview else out_path
+    audio = audio_style(plan, style.render)
     media.render_reel(
         pieces=pieces,
         target=target,
@@ -597,7 +611,7 @@ def render(
         fonts_dir=FONTS_DIR,
         encode=encode,
         fps=fps,
-        render=style.render,
+        render=audio,
         two_pass_loudness=not preview,
     )
     if not preview:
@@ -608,13 +622,13 @@ def render(
                 cuts=cuts,
                 reel=target,
                 workdir=job_dir,
-                render=style.render,
+                render=audio,
                 true_peak_db=step.true_peak_db,
                 audio_bitrate=step.audio_bitrate,
             )
 
         _, notes = settle_loudness(
-            lambda: media.measure_loudness(target, job_dir), reencode, style.render
+            lambda: media.measure_loudness(target, job_dir), reencode, audio
         )
         warnings += notes
     info = media.probe(target)

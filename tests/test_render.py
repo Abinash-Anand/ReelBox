@@ -24,6 +24,8 @@ from reelbox.contracts import (
 )
 from reelbox.stages.frame import plan_job_framing
 from reelbox.stages.render import (
+    _wrap_title,
+    audio_style,
     callout_box,
     crop_commands,
     inside,
@@ -110,6 +112,28 @@ def test_final_render_is_vertical_level_and_cut(speech_clip: Path, tmp_path: Pat
     assert level.integrated == pytest.approx(STYLE.render.loudness_lufs, abs=1.0)
     assert level.true_peak <= STYLE.render.true_peak_db
     assert not list((tmp_path / "out").glob("*.partial*"))
+
+
+def test_reel_without_speech_keeps_its_background_sound_soft(
+    speech_clip: Path, tmp_path: Path
+) -> None:
+    """Wind and steps are levelled to ambient_lufs, not to speech loudness."""
+    plan = EditPlan(segments=[Segment(start=0.0, end=4.0)], captions=[])
+    _, framing = _plan()
+    out = tmp_path / "reel.mp4"
+    render(tmp_path / "job", speech_clip, plan, framing, STYLE, out, preview=False)
+    assert STYLE.render.ambient_lufs is not None
+    level = media.measure_loudness(out, tmp_path)
+    assert level.integrated == pytest.approx(STYLE.render.ambient_lufs, abs=1.0)
+
+
+def test_audio_style_levels_speech_and_scenery_differently() -> None:
+    speech, _ = _plan()
+    scenery = EditPlan(segments=[Segment(start=0.0, end=4.0)], captions=[])
+    assert audio_style(speech, STYLE.render).loudness_lufs == STYLE.render.loudness_lufs
+    assert audio_style(scenery, STYLE.render).loudness_lufs == STYLE.render.ambient_lufs
+    off = STYLE.render.model_copy(update={"ambient_lufs": None})
+    assert audio_style(scenery, off).loudness_lufs == off.loudness_lufs
 
 
 def test_preview_is_small_and_in_the_job_folder(speech_clip: Path, tmp_path: Path) -> None:
@@ -312,6 +336,14 @@ def test_mixed_sizes_rotation_and_silent_clips_render_without_stretching(
     assert info.audio_duration_s == pytest.approx(5.5, abs=0.1)  # silence fills clip 3
     for t in (1.0, 3.0, 4.8):  # one frame from each clip
         assert _square_shape(media.grab_frame(reel, t, 540, 960)) == pytest.approx(1.0, abs=0.06)
+
+
+def test_title_lines_are_balanced() -> None:
+    assert _wrap_title("Winter evenings in Stuttgart", 18) == ["Winter evenings", "in Stuttgart"]
+    assert _wrap_title("Stuttgart", 18) == ["Stuttgart"]
+    assert _wrap_title("Stuttgart in winter", 22) == ["Stuttgart in winter"]
+    assert _wrap_title("Geschwindigkeitsbegrenzungsschild am Markt", 18) == [
+        "Geschwindigkeitsbegrenzungsschild", "am Markt"]
 
 
 TITLES = ["Stuttgart", "Stuttgart in winter: a slow walk through the old town",

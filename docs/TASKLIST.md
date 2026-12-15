@@ -12,7 +12,7 @@ small fixes don't.
 - [x] D2. Default output: 1080p at the source's fps, capped at 60.
 - [x] D3. Title-card text from `--title`.
 - [x] D4. A subfolder dropped into a watch folder = one multi-clip Reel.
-- [ ] D5. User's "Stuttgart in winter" clips: not uploaded yet. Stand-ins meanwhile: the hackathon talk split into parts, and generated speechless scenery clips.
+- [x] D5. User's "Stuttgart in winter" clips: 6 clips uploaded 2026-12-15 (kept in scratch, not in git).
 
 ## Phase 0: Housekeeping
 - [x] Fix the mypy error in `tests/test_frame.py:103` (`list` passed where `Sequence` is wanted). Done when: `mypy src tests` is clean.
@@ -56,7 +56,7 @@ setting behind it → change one thing → rerun from the earliest affected stag
 `--from frame`, model answers stay cached) → keep only if hard checks hold and the target metric
 or the frames improve on both the tuning and held-out clips; otherwise revert. One MEMO row each.
 - [x] Hackathon talk, `crisp`: tuned on the first half, held out the second (`<scratchpad>/tune/clips.yaml`). Six iterations (MEMO tuning log): short end captions, loudness metric fixed (it measured speech, not edits), small-face base zoom, Whisper medium with silent word edges trimmed, lone captions take neighbouring words. Both halves 13/13.
-- [ ] Stuttgart winter batch, `serene`: waiting for the clips (D5). Stand-in (talk parts + generated scenery) 13/13 with title and crossfades.
+- [x] Stuttgart winter batch, `serene`: the user's 6 clips (MEMO it7 and the Stuttgart row): voice detection, soft background sound for speechless Reels, a bigger serene title with balanced lines. 12/12, 28.2 s.
 - [x] `calm` and `playful` on stand-ins (multi-clip calm 12/12; full talk playful 13/13, 14.6 cuts/min, accents spaced). To repeat on the user's own clips when they come.
 - [x] Results and final settings recorded in MEMO and SPEC.
 
@@ -65,7 +65,7 @@ Goal: a Reel the user posts after only adding a song in Instagram. AI work goes 
 video, audio models); the laptop (RTX 3050 Ti 4 GB, 16 GB RAM) does only what GWDG can't.
 
 ## Phase 7: First real Reel and the user's controls
-- [ ] Make a Reel from the user's 3 clips with today's version; the user compares it with their CapCut edit; gaps go in MEMO.
+- [~] Make a Reel from the user's clips with today's version (done: Stuttgart, 6 clips, serene); the user compares it with their CapCut edit; gaps go in MEMO.
 - [ ] `--length <s>`: target length on run/rerun/watch.
 - [ ] `--brief "..."`: focus and vibe in the user's words, sent to the story model.
 

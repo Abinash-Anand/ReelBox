@@ -256,7 +256,8 @@ def evaluate(job: Job, job_dir: Path, style: Style, label: str) -> EvalReport:
         skipped.append("av_sync: the file doesn't give stream lengths")
 
     level = media.measure_loudness(reel, workdir)
-    metrics["loudness_error_lu"] = round(abs(level.integrated - style.render.loudness_lufs), 2)
+    target_lufs = render.audio_style(files.plan, style.render).loudness_lufs
+    metrics["loudness_error_lu"] = round(abs(level.integrated - target_lufs), 2)
     metrics["true_peak_db"] = level.true_peak
     hard["loudness"] = metrics["loudness_error_lu"] <= style.render.loudness_tolerance
     hard["true_peak"] = level.true_peak <= style.render.true_peak_db

@@ -12,6 +12,8 @@ transcription:
   trim_floor_margin_db: 6     # word edges within 6 dB of the room's noise floor are silence: trimmed
   trim_below_db: 25           # ...and only ever 25+ dB under the speech level (0 = no trimming)
   trim_min_word_ms: 60        # ...but a word keeps at least this long
+  vad: true                   # only stretches a voice detector hears as speech go to Whisper
+  vad_min_silence_ms: 2000    # (wind and traffic gave invented words: "Волк", "Thanks for watching!")
 
 pacing:
   max_pause_ms: 350       # gaps between words longer than this are shortened to it
@@ -90,6 +92,8 @@ graphics:
   title_in_ms: 300
   title_hold_ms: 2200
   title_out_ms: 400
+  title_outline_px: null  # null: the same outline as captions
+  title_blur: 0           # >0 softens the outline into a halo that reads on bright sky
   callouts: false         # a short accent bar above the caption at key points
   callout_width_px: 90
   callout_height_px: 10
@@ -125,6 +129,7 @@ render:
   preview_max_fps: 30      # previews stay quick to make
   audio_bitrate: 320k      # AAC overshoots peaks less at higher bitrates (MEMO)
   loudness_lufs: -14
+  ambient_lufs: -30        # a Reel with no speech: wind and steps stay soft under an Instagram song
   true_peak_db: -1.0       # checked on the encoded file, after AAC
   loudness_tolerance: 1.0  # integrated loudness may miss loudness_lufs by this much
   peak_retries:            # if the encoded file peaks too high: re-encode the audio only, in order

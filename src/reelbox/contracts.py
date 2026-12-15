@@ -169,6 +169,10 @@ class TranscriptionStyle(BaseModel):
     trim_below_db: float = Field(default=0.0, ge=0)
     trim_floor_margin_db: float = Field(default=6.0, ge=0)
     trim_min_word_ms: int = Field(default=60, ge=0)
+    # Voice detection (Silero, bundled with faster-whisper) before Whisper: wind, traffic and
+    # room noise aren't speech, so Whisper can't invent words in them ("Thanks for watching!").
+    vad: bool = False
+    vad_min_silence_ms: int = Field(default=2000, ge=0)  # shorter gaps stay inside speech
 
 
 class PacingStyle(BaseModel):
@@ -252,6 +256,9 @@ class RenderStyle(BaseModel):
     preview_max_fps: float = Field(gt=0)  # previews stay fast
     audio_bitrate: str
     loudness_lufs: float
+    # A Reel with no speech (scenery) keeps its background sound (wind, steps) this soft, under
+    # a song added in Instagram; None levels it like speech.
+    ambient_lufs: float | None = None
     true_peak_db: float  # the limit the finished file must meet (after AAC encoding)
     loudness_tolerance: float = Field(gt=0)  # integrated loudness may miss the target by this
     peak_retries: list[PeakRetry] = Field(default_factory=list)  # tried in order, audio only
@@ -328,6 +335,8 @@ class GraphicsStyle(BaseModel):
     title_in_ms: int = Field(default=300, ge=0)
     title_hold_ms: int = Field(default=2200, ge=0)
     title_out_ms: int = Field(default=400, ge=0)
+    title_outline_px: float | None = Field(default=None, ge=0)  # None: the captions' outline
+    title_blur: float = Field(default=0.0, ge=0)  # softens the outline into a halo (ASS \blur)
     callouts: bool = False  # a short bar above captions at key points
     callout_width_px: int = Field(default=90, gt=0)
     callout_height_px: int = Field(default=10, gt=0)

@@ -30,7 +30,7 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 2. Running the same file again reports the existing job and renders nothing; `--new-version` makes `_v2`.
 3. `transcript.json` gives every word a start and end time; the EN and DE fixture clips are transcribed in their own language.
 4. Every cut falls in a gap between words, never inside one. Pauses longer than `pacing.max_pause_ms` are shortened to it; shorter pauses stay.
-5. Output loudness is −14 LUFS ±1 integrated, true peak ≤ −1 dBTP.
+5. Output loudness is −14 LUFS ±1 integrated (a Reel with no speech: `render.ambient_lufs` ±1), true peak ≤ −1 dBTP.
 6. Each caption is at most 2 lines of at most `captions.max_chars` characters, stays on screen at least 0.7 s, and its box lies inside the safe zone from the style guide.
 7. On the face fixture, the face centre stays inside the crop and outside the bottom/right UI zones in ≥ 95% of sampled frames.
 8. The first seconds of the output are the hook span named in `edit_plan.json`; if the LLM call fails, the fallback plan is used and the job ends `done` with a warning.
@@ -73,6 +73,7 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 | A subfolder dropped into a watch folder = one multi-clip Reel (D4) | Groups clips without any extra file; single files work as before | 2026-12-15 |
 | Until the user's Stuttgart clips arrive (D5), multi-clip is tuned on the hackathon talk split into parts plus generated speechless scenery clips | Real speech and framing from the user's own footage; scenery behaviour checked on stand-ins | 2026-12-15 |
 | Tuned settings after Phase 6 (tune: hackathon 0–30 s, held-out: 30–60 s, crisp; regression: full talk playful, multi-clip serene/calm): `transcription.model: medium`, `trim_floor_margin_db: 6`, `trim_below_db: 25`, `framing.min_face_share: 0.06`; plan borrows words for captions under 0.7 s | Medium fixes mis-heard words ("sleep awkward" -> "sleep walker", "open to study" -> "open to suggestions") at the same speed here; trimming silent word edges gives the cutter back the pauses medium folds into words; a 4%-high stage face is zoomed 1.3× and followed. All four real Reels pass every hard check (MEMO tuning log) | 2026-12-15 |
+| Voice detection before Whisper (`transcription.vad`); a Reel with no speech keeps its sound at `render.ambient_lufs` (-30) instead of -14 | On the user's Stuttgart walk Whisper turned wind into words ("Thanks for watching!"); levelled to -14 LUFS the wind would drown an Instagram song | 2026-12-15 |
 | Music is parked: the finished Reel is production-ready apart from the song, which the user adds in Instagram | Instagram's own music is licensed and the user picks it per post, so the only step left after ReelBox is choosing a song | 2026-12-15 |
 
 ## Open questions
