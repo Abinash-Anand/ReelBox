@@ -164,6 +164,7 @@ class EncodeStyle(BaseModel):
     height: int = Field(gt=0)
     crf: int = Field(ge=0, le=51)
     preset: str
+    scale_flags: str  # ffmpeg scaler: lanczos (sharp) or fast_bilinear (quick previews)
 
 
 class RenderStyle(BaseModel):

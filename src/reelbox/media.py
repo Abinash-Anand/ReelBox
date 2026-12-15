@@ -259,7 +259,7 @@ def render_reel(
         )
     graph = ";\n".join([
         f"[0:v]fps={fps},select='{select}',setpts=N/({fps}*TB),"
-        f"crop={w}:{h}:{x}:{y},scale={encode.width}:{encode.height}:flags=lanczos,setsar=1,"
+        f"crop={w}:{h}:{x}:{y},scale={encode.width}:{encode.height}:flags={encode.scale_flags},setsar=1,"
         f"ass=filename={captions_file}:fontsdir={fonts_dir},format=yuv420p[vout]",
         _audio_chain(segments, render.fade_ms / 1000),
         f"[ac]{norm},aresample=48000[aout]",

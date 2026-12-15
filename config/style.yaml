@@ -43,8 +43,8 @@ safe_zone:
 
 render:
   fps: 30
-  final:   {width: 1080, height: 1920, crf: 20, preset: medium}
-  preview: {width: 540, height: 960, crf: 30, preset: ultrafast}
+  final:   {width: 1080, height: 1920, crf: 20, preset: medium, scale_flags: lanczos}
+  preview: {width: 540, height: 960, crf: 30, preset: ultrafast, scale_flags: fast_bilinear}
   audio_bitrate: 192k
   loudness_lufs: -14
   true_peak_db: -1.0
