@@ -15,8 +15,11 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 - M5 Hook and story: an LLM chooses the hook line and the strongest segment; rule-based fallback when the LLM fails.
 - Style guide (fonts, colours, margins, zoom frequency, pacing) in one YAML file, with two moods: `crisp` and `calm`.
 
+## In scope (milestone 6, started 2026-12-15 at the user's request)
+- M6a Watch folder: `reelbox watch <folder>` makes a Reel from each new recording dropped into the folder, with the same flags and results as `reelbox run`.
+
 ## Out of scope (ask before adding)
-- Watch folder, tuning harness, more presets (milestone 6, after v1).
+- Tuning harness, more presets (rest of milestone 6).
 - GUI or web UI, cloud hosting, uploading to Instagram, multi-camera, b-roll, music, sound effects.
 
 ## Acceptance criteria
@@ -30,6 +33,9 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 8. The first seconds of the output are the hook span named in `edit_plan.json`; if the LLM call fails, the fallback plan is used and the job ends `done` with a warning.
 9. `reelbox rerun <job> --from render` repeats only that stage and later ones; `--preview` renders 540×960 in under a quarter of the full render time.
 10. A missing file, no audio track, a clip under 5 s or no speech ends the job `needs_attention` with a plain-language message and the next thing to check.
+11. `reelbox watch <folder>` takes a video only after its size and modification time have stayed the same for `watch.settle_s`; files still being copied, hidden files and non-videos are left alone.
+12. In one watch session each file is handled once; it is handled again only if it changes. Recordings already made are skipped with one line; a failed one ends `needs_attention` and the watcher goes on with the next file.
+13. `reelbox watch <folder> --once` handles what is in the folder, then exits (code 1 if any job needs attention); without `--once`, Ctrl+C stops it cleanly.
 
 ## Decisions
 | Decision | Why | Date |
@@ -45,6 +51,7 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 | Caption font: Montserrat Bold (SIL Open Font License), bundled in `config/fonts/` | Open licence, readable on phones; swap in the style guide | 2026-12-15 |
 | Assume a CPU-only laptop: Whisper `small` int8 by default, model set in the style guide | Works everywhere; a GPU only makes it faster | 2026-12-15 |
 | Face detection: OpenCV YuNet (MIT, 230 KB), model committed in `config/models/` | Accurate, small, no runtime download; Haar cascades are no longer bundled with OpenCV | 2026-12-15 |
+| Watch folder polls (every `watch.poll_interval_s`) instead of OS file events; top level of the folder only; recordings stay where they are | No new dependency, works the same on macOS, Linux and Windows; the content hash already stops repeats, so nothing needs moving | 2026-12-15 |
 | The LLM picks sentence numbers only (hook, then kept sentences in source order); the answer is cached per prompt and model | It can't rewrite or invent speech, and cuts stay between words | 2026-12-15 |
 | Speech test clips generated with espeak-ng (EN and DE) | No real recordings in the repo; real-voice checks happen on the laptop | 2026-12-15 |
 | Hook picker model: `deepseek-v4.1-flash-1017` on GWDG SAIA | Best of 4 tried on 4 EN/DE clips: valid JSON every time, strongest hooks, 4–19 s per answer; both Qwen models took 1–3 min or timed out | 2026-12-15 |
