@@ -1,0 +1,47 @@
+# Spec: ReelBox
+
+## Goal
+ReelBox is a personal short-video studio. It turns one raw talking-head recording (English or German) into a finished 1080×1920 vertical Reel: hook first, dead air trimmed, voice levelled, subject framed inside Instagram's safe zones, word-synced captions. It runs as a CLI on the user's laptop, and every step can be inspected and re-run on its own.
+
+## Inputs and outputs
+- In: a video file (`reelbox run <file>`), the style guide `config/style.yaml`, a mood preset, optional flags (`--preview`, `--new-version`, `--from <stage>`).
+- Out: `out/<name>_v<n>.mp4` (H.264 + AAC, 1080×1920, 30 fps) and `jobs/<job-id>/` holding `job.json` (status and messages) and one JSON file per stage.
+
+## In scope (first version = milestones 1–5)
+- M1 Skeleton: CLI, job folders, statuses (`waiting`, `running`, `done`, `needs_attention`), duplicate detection by content hash, input probe.
+- M2 Transcription: words with start and end times, language detected per video (EN or DE).
+- M3 First complete Reel: trim silence and filler words while keeping natural pauses, caption chunks, centre crop to 9:16, loudness levelling, burned-in captions, fast preview render.
+- M4 Framing: face-aware crop, captions and focal areas inside safe zones, subtle zooms at story beats.
+- M5 Hook and story: an LLM chooses the hook line and the strongest segment; rule-based fallback when the LLM fails.
+- Style guide (fonts, colours, margins, zoom frequency, pacing) in one YAML file, with two moods: `crisp` and `calm`.
+
+## Out of scope (ask before adding)
+- Watch folder, tuning harness, more presets (milestone 6, after v1).
+- GUI or web UI, cloud hosting, uploading to Instagram, multi-camera, b-roll, music, sound effects.
+
+## Acceptance criteria
+1. `reelbox run clip.mp4` writes a 1080×1920 H.264/AAC file to `out/`, and the job ends `done`.
+2. Running the same file again reports the existing job and renders nothing; `--new-version` makes `_v2`.
+3. `transcript.json` gives every word a start and end time; the EN and DE fixture clips are transcribed in their own language.
+4. Every cut falls in a gap between words, never inside one. Pauses longer than `pacing.max_pause_ms` are shortened to it; shorter pauses stay.
+5. Output loudness is −14 LUFS ±1 integrated, true peak ≤ −1 dBTP.
+6. Each caption is at most 2 lines of at most `captions.max_chars` characters, stays on screen at least 0.7 s, and its box lies inside the safe zone from the style guide.
+7. On the face fixture, the face centre stays inside the crop and outside the bottom/right UI zones in ≥ 95% of sampled frames.
+8. The first seconds of the output are the hook span named in `edit_plan.json`; if the LLM call fails, the fallback plan is used and the job ends `done` with a warning.
+9. `reelbox rerun <job> --from render` repeats only that stage and later ones; `--preview` renders 540×960 in under a quarter of the full render time.
+10. A missing file, no audio track, a clip under 5 s or no speech ends the job `needs_attention` with a plain-language message and the next thing to check.
+
+## Decisions
+| Decision | Why | Date |
+| :--- | :--- | :--- |
+| Python 3.12+ CLI with ffmpeg, on the laptop | Private, no hosting; ffmpeg does all cutting and rendering | 2026-12-15 |
+| Pipeline of stages, each writing JSON validated by pydantic | Re-run or fix one stage without rebuilding the rest | 2026-12-15 |
+| LLM steps use GWDG Academic Cloud / SAIA (OpenAI-compatible API) | User's academic access instead of a paid API or a heavy local model | 2026-12-15 |
+| Only transcript text goes to the LLM, never video | Fewer tokens, privacy, lower rate-limit use | 2026-12-15 |
+| Style guide and moods in YAML | Changing the look never touches code | 2026-12-15 |
+
+## Open questions
+- Which GWDG models to use for edit planning and light text tasks (pending the user's `/v1/models` list).
+- Transcription: local faster-whisper, or GWDG Whisper if it returns word-level timestamps.
+- Laptop OS and GPU (affects transcription speed and the ffmpeg encoder).
+- Default maximum Reel length (proposal: 60 s, `crisp` 45 s) and the caption font.

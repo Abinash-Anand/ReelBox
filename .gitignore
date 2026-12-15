@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ReelBox output and raw footage
+jobs/
+out/
+inbox/
+*.mp4
+*.mov
+*.m4a
+*.wav
+!tests/fixtures/*.mp4
+!tests/fixtures/*.wav
+
+# Secrets
+.env
