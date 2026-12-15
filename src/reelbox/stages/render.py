@@ -124,10 +124,11 @@ def layout_captions(
             right=center_x + widest / 2 + pad,
             bottom=bottom + pad,
         )
+        start = to_output(segments, chunk.start)
         layouts.append(
             CaptionLayout(
-                start=to_output(segments, chunk.start),
-                end=to_output(segments, chunk.end),
+                start=start,
+                end=to_output(segments, chunk.end, not_before=start),
                 lines=chunk.lines,
                 font_size=size,
                 box=box,
@@ -209,7 +210,8 @@ def zoom_expression(framing: Framing, segments: list[Segment]) -> str | None:
     """ffmpeg zoompan z= expression of output time (`it`), or None without zooms."""
     terms = []
     for z in framing.zooms:
-        a, b = to_output(segments, z.start), to_output(segments, z.end)
+        a = to_output(segments, z.start)
+        b = to_output(segments, z.end, not_before=a)
         if b - a <= 0:
             continue
         ramp = max(min(z.ramp_s, (b - a) / 2), 1e-3)

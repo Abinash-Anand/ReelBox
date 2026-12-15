@@ -89,3 +89,20 @@ def speech_clip(tmp_path_factory: pytest.TempPathFactory) -> Path:
         check=True,
     )
     return out
+
+
+@pytest.fixture(scope="session")
+def red_then_blue(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """6 s clip: red for 3 s, then blue for 3 s, with a tone. To check segment order."""
+    path = tmp_path_factory.mktemp("order") / "red_blue.mp4"
+    subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-y",
+         "-f", "lavfi", "-i", "color=c=red:size=640x360:rate=30:duration=3",
+         "-f", "lavfi", "-i", "color=c=blue:size=640x360:rate=30:duration=3",
+         "-f", "lavfi", "-i", "sine=frequency=330:duration=6",
+         "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+         "-map", "[v]", "-map", "2:a", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+         "-c:a", "aac", "-shortest", str(path)],
+        check=True,
+    )
+    return path

@@ -224,6 +224,17 @@ def measure_loudness(
     return _parse_loudnorm(stderr)
 
 
+def _in_order_runs(segments: list[tuple[float, float]]) -> list[list[tuple[float, float]]]:
+    """Split segments (in output order) into runs that go forward in the source."""
+    runs: list[list[tuple[float, float]]] = []
+    for seg in segments:
+        if runs and seg[0] >= runs[-1][-1][1] - 1e-6:
+            runs[-1].append(seg)
+        else:
+            runs.append([seg])
+    return runs
+
+
 def render_reel(
     *,
     source: Path,
@@ -243,10 +254,26 @@ def render_reel(
     """Cut, crop, scale, caption and loudness-level `source` into a vertical H.264/AAC file.
 
     Runs ffmpeg in `workdir`, so `captions_file` and `fonts_dir` are relative to it.
+    Segments are in output order. `select` keeps frames in source order, so each run that
+    goes forward in the source reads its own copy of the input, and the runs are joined.
     """
     fps = render.fps
     half = 0.5 / fps
-    select = "+".join(f"between(t,{s - half:.6f},{e - half:.6f})" for s, e in segments)
+    runs = _in_order_runs(segments)
+    cuts = []
+    for r, run in enumerate(runs):
+        select = "+".join(f"between(t,{s - half:.6f},{e - half:.6f})" for s, e in run)
+        cuts.append(f"[{r}:v]fps={fps},select='{select}',setpts=N/({fps}*TB)")
+    if len(runs) == 1:
+        video_in = cuts[0] + ","
+    else:
+        video_in = "".join(f"{c}[vr{r}];\n" for r, c in enumerate(cuts)) + "".join(
+            f"[vr{r}]" for r in range(len(runs))
+        ) + f"concat=n={len(runs)}:v=1:a=0,"
+    inputs: list[str] = []
+    for r, run in enumerate(runs):  # stop decoding soon after the last frame each input needs
+        last = max(e for _, e in (segments if r == 0 else run))
+        inputs += ["-t", f"{last + 1.0:.3f}", "-i", str(source.resolve())]
     x, y, w, h = crop
     norm = (
         f"loudnorm=I={render.loudness_lufs}:TP={render.true_peak_db}:LRA={render.loudness_range}"
@@ -262,7 +289,7 @@ def render_reel(
             f":offset={stats.offset}:linear=true"
         )
     graph = ";\n".join([
-        f"[0:v]fps={fps},select='{select}',setpts=N/({fps}*TB),"
+        video_in
         + (f"sendcmd=f={crop_commands_file}," if crop_commands_file else "")
         + f"crop@fr=w={w}:h={h}:x={x}:y={y},"
         + (
@@ -280,7 +307,7 @@ def render_reel(
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_name(target.stem + ".partial" + target.suffix)
     _run_ffmpeg(
-        [_require("ffmpeg"), "-hide_banner", "-nostats", "-y", "-i", str(source.resolve()),
+        [_require("ffmpeg"), "-hide_banner", "-nostats", "-y", *inputs,
          *_graph_args(script.resolve()), "-map", "[vout]", "-map", "[aout]",
          "-c:v", "libx264", "-preset", encode.preset, "-crf", str(encode.crf),
          "-profile:v", "high", "-r", str(fps),

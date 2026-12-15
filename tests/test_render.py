@@ -111,3 +111,24 @@ def test_moving_crop_and_zoom_render_at_constant_size(speech_clip: Path, tmp_pat
     info = media.probe(tmp_path / "job" / "preview.mp4")
     assert (info.width, info.height) == (540, 960)
     assert info.duration_s == pytest.approx(5.5, abs=0.15)
+
+
+def test_hook_first_plan_plays_the_later_part_first(red_then_blue: Path, tmp_path: Path) -> None:
+    plan = EditPlan(
+        segments=[Segment(start=4.0, end=5.5), Segment(start=0.5, end=2.0)],
+        captions=[chunk(4.0, 5.5, "Blue first"), chunk(0.5, 2.0, "then red")],
+        hook=Segment(start=4.0, end=5.5),
+        source="llm",
+    )
+    framing = Framing(
+        source_width=640, source_height=360, crop=CropBox(x=218, y=0, width=202, height=360)
+    )
+    result = render(tmp_path / "job", red_then_blue, plan, framing, STYLE,
+                    tmp_path / "reel.mp4", preview=True)
+    info = media.probe(Path(result.output.path))
+    assert info.duration_s == pytest.approx(3.0, abs=0.15)
+    frames = list(media.sample_frames(Path(result.output.path), 2, 54, 96))
+    top = [frame[5, 27] for _, frame in frames]  # BGR pixel above the captions
+    blue_first, red_last = top[0], top[-1]
+    assert blue_first[0] > 150 and blue_first[2] < 80
+    assert red_last[2] > 150 and red_last[0] < 80

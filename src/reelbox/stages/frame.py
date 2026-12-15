@@ -199,9 +199,8 @@ def plan_zooms(plan: EditPlan, style: FramingStyle) -> list[Zoom]:
         end = chunks[g].end
         for c in chunks[g:]:
             end = c.end
-            if to_output(plan.segments, end) - start_out >= style.zoom_hold_s or (
-                c.lines[-1].endswith(SENTENCE_END)
-            ):
+            held = to_output(plan.segments, end, not_before=start_out) - start_out
+            if held >= style.zoom_hold_s or c.lines[-1].endswith(SENTENCE_END):
                 break
         zooms.append(Zoom(start=start, end=end, scale=style.zoom_scale, ramp_s=style.zoom_ramp_s))
         last_out = start_out
