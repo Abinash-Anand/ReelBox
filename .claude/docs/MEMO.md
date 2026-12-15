@@ -13,6 +13,10 @@ Add an entry only after it has been run and seen to work. Format: `[area] sympto
 - [network] Whisper model download fails with 403 on `us.aws.cdn.hf.co` -> Hugging Face redirects model files to that CDN -> host is allowed in the `reelbox` cloud environment (with huggingface.co and the xethub hosts).
 - [fixtures] Speech test clips: `espeak-ng -v en|de -s 150 -w out.wav "text"` (installed by the environment's setup script).
 
+- [render] `ass=` filter breaks on paths with `:` or quotes -> ffmpeg filter escaping -> `render_reel` runs ffmpeg with cwd = job folder and relative `captions.ass` / `fonts/`; graph goes in a file (`-filter_complex_script`, `-/filter_complex` on ffmpeg >= 7).
+- [render] audio/video drift across many cuts -> `select` frame counts round per segment -> `snap_segments` puts cuts on the frame grid; video uses `select`+`setpts=N/(fps*TB)` (no memory build-up), audio `asplit`+`atrim`+`concat`.
+- [render] Preview/final time ratio is 0.38 on tiny synthetic clips (decode dominates) but 0.18 on 60 s grainy 1080p; this container needed ~220 s for that final (`preset: medium`).
+
 ## Tuning log
 | Date | Parameter | From -> to | Score (train / held-out) | Kept? |
 | :--- | :--- | :--- | :--- | :--- |
