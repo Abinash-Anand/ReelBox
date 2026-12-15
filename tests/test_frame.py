@@ -143,3 +143,35 @@ def test_rotated_phone_video_is_treated_as_portrait(landscape: Path) -> None:
 def test_tiny_video_is_refused(landscape: Path) -> None:
     with pytest.raises(StageError, match="pixels"):
         plan_framing(media(8, 8), landscape, PLAN, FR, ZONE, None)
+
+
+FACE_PHOTO_URL = "https://raw.githubusercontent.com/opencv/opencv/4.x/samples/data/lena.jpg"
+
+
+@pytest.mark.slow
+def test_real_yunet_follows_a_moving_face(tmp_path: Path) -> None:
+    """A public OpenCV sample photo slides left to right; the crop must follow it."""
+    import urllib.request
+
+    from reelbox.stages.frame import YuNetDetector
+
+    photo = tmp_path / "face.jpg"
+    try:
+        urllib.request.urlretrieve(FACE_PHOTO_URL, photo)
+    except OSError as err:
+        pytest.skip(f"test photo unavailable: {err}")
+    video = tmp_path / "moving.mp4"
+    subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+         "color=c=gray:size=1280x720:rate=30:duration=8", "-loop", "1", "-i", str(photo),
+         "-filter_complex",
+         "[1:v]scale=-2:360[f];[0:v][f]overlay=x='-60+100*t':y=120:shortest=1",
+         "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(video)],
+        check=True,
+    )
+    detector = YuNetDetector(Path(STYLE.base_dir) / FR.face_model, FR.min_confidence)
+    result = plan_framing(media(1280, 720), video, PLAN, FR, ZONE, detector)
+    f = result.framing
+    assert f.method == "face", result.warnings
+    start, end = crop_at(f, 0.5, with_zooms=False), crop_at(f, 7.5, with_zooms=False)
+    assert end.x - start.x > 300  # the crop moved right with the face

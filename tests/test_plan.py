@@ -121,3 +121,14 @@ def test_to_output_maps_through_cuts() -> None:
         to_output(plan.segments, 0.5) + PACING.max_pause_ms / 1000
     )
     assert to_output(plan.segments, 3.0) == pytest.approx(plan.segments[0].duration)
+
+
+def test_two_line_captions_are_balanced() -> None:
+    assert wrap(["You", "do", "not", "have", "to."], 18) == ["You do not", "have to."]
+
+
+def test_no_single_word_caption_after_a_long_one() -> None:
+    text = "Record, hand it over, and get a clean vertical video back.".split()
+    t = make([(w, i * 0.3, i * 0.3 + 0.25) for i, w in enumerate(text)])
+    plan = plan_edit(t, PACING, CAPTIONS).plan
+    assert all(len(c.word_indices) > 1 for c in plan.captions)

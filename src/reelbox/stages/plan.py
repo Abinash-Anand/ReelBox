@@ -86,8 +86,7 @@ def build_segments(
     return segments
 
 
-def wrap(texts: list[str], max_chars: int) -> list[str]:
-    """Greedy line wrap. A word longer than max_chars gets a line of its own."""
+def _greedy(texts: list[str], max_chars: int) -> list[str]:
     lines: list[str] = []
     for text in texts:
         if lines and len(lines[-1]) + 1 + len(text) <= max_chars:
@@ -95,6 +94,21 @@ def wrap(texts: list[str], max_chars: int) -> list[str]:
         else:
             lines.append(text)
     return lines
+
+
+def wrap(texts: list[str], max_chars: int) -> list[str]:
+    """Line wrap; two lines are balanced so no word is left alone on the second line.
+    A word longer than max_chars gets a line of its own."""
+    lines = _greedy(texts, max_chars)
+    if len(lines) != 2:
+        return lines
+    best = lines
+    best_cost = max(len(line) for line in lines)
+    for k in range(1, len(texts)):
+        a, b = " ".join(texts[:k]), " ".join(texts[k:])
+        if len(a) <= max_chars and len(b) <= max_chars and max(len(a), len(b)) < best_cost:
+            best, best_cost = [a, b], max(len(a), len(b))
+    return best
 
 
 def _fits(words: list[Word], idx: list[int], style: CaptionStyle) -> bool:
@@ -121,6 +135,13 @@ def build_captions(
         current.append(i)
     if current:
         groups.append(current)
+
+    # Don't leave one word alone at the end of a sentence: take the word before it along.
+    for g in range(1, len(groups)):
+        prev, cur = groups[g - 1], groups[g]
+        if (len(cur) == 1 and len(prev) >= 3 and not ends_sentence(words[prev[-1]])
+                and _fits(words, [prev[-1], *cur], style)):
+            groups[g - 1], groups[g] = prev[:-1], [prev[-1], *cur]
 
     def shown(g: int) -> float:
         start = words[groups[g][0]].start
