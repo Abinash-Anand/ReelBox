@@ -8,18 +8,33 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from pydantic import BaseModel
+
 from reelbox.config import load_style
-from reelbox.contracts import Job, JobStatus, StageError, StageRecord, Style, utc_now
-from reelbox.stages import ingest, transcribe
-from reelbox.store import job_dir, list_jobs, load_job, save_job
+from reelbox.contracts import (
+    EditPlan,
+    Framing,
+    Job,
+    JobStatus,
+    StageError,
+    StageRecord,
+    Style,
+    Transcript,
+    utc_now,
+)
+from reelbox.stages import frame, ingest, plan, render, transcribe
+from reelbox.store import job_dir, list_jobs, load_artifact, load_job, save_artifact, save_job
 
 DEFAULT_JOBS_DIR = Path("jobs")
+DEFAULT_OUT_DIR = Path("out")
 
 
 @dataclass
 class StageContext:
     jobs_root: Path
     style: Style
+    out_dir: Path = DEFAULT_OUT_DIR
+    preview: bool = False
 
     def folder(self, job: Job) -> Path:
         return job_dir(self.jobs_root, job.id)
@@ -46,10 +61,50 @@ def _stage_transcribe(job: Job, ctx: StageContext) -> list[str]:
     return result.warnings
 
 
-# Stages in run order. Later milestones append plan, frame and render.
+def _load[M: BaseModel](folder: Path, name: str, model: type[M], stage: str) -> M:
+    try:
+        return load_artifact(folder, name, model)
+    except FileNotFoundError as err:
+        raise StageError(f"{name} is missing.", f"Run: reelbox rerun <job> --from {stage}") from err
+
+
+def _stage_plan(job: Job, ctx: StageContext) -> list[str]:
+    folder = ctx.folder(job)
+    transcript = _load(folder, transcribe.TRANSCRIPT_FILE, Transcript, "transcribe")
+    result = plan.plan_edit(transcript, ctx.style.pacing, ctx.style.captions)
+    save_artifact(folder, plan.PLAN_FILE, result.plan)
+    return result.warnings
+
+
+def _stage_frame(job: Job, ctx: StageContext) -> list[str]:
+    if job.media is None:
+        job.media = ingest.check_input(job)
+    save_artifact(ctx.folder(job), frame.FRAMING_FILE, frame.plan_framing(job.media))
+    return []
+
+
+def output_path(job: Job, ctx: StageContext) -> Path:
+    return ctx.out_dir / f"{job.source_name}_v{job.version}.mp4"
+
+
+def _stage_render(job: Job, ctx: StageContext) -> list[str]:
+    folder = ctx.folder(job)
+    edit = _load(folder, plan.PLAN_FILE, EditPlan, "plan")
+    framing = _load(folder, frame.FRAMING_FILE, Framing, "frame")
+    result = render.render(
+        folder, Path(job.source_path), edit, framing, ctx.style, output_path(job, ctx), ctx.preview
+    )
+    job.output = result.output
+    return result.warnings
+
+
+# Stages in run order.
 STAGES: list[tuple[str, StageFn]] = [
     ("ingest", _stage_ingest),
     ("transcribe", _stage_transcribe),
+    ("plan", _stage_plan),
+    ("frame", _stage_frame),
+    ("render", _stage_render),
 ]
 STAGE_NAMES = [name for name, _ in STAGES]
 
@@ -99,6 +154,9 @@ def run_pipeline(job: Job, ctx: StageContext, from_stage: str | None = None) -> 
 def _report(job: Job) -> int:
     if job.status is JobStatus.DONE:
         print(f"Done: {job.source_name} (job {job.id}).")
+        if job.output is not None:
+            label = "Preview" if job.output.kind == "preview" else "Reel"
+            print(f"  {label}: {job.output.path} ({job.output.duration_s:.1f} s)")
         for warning in job.warnings:
             print(f"  Warning: {warning}")
         return 0
@@ -109,7 +167,10 @@ def _report(job: Job) -> int:
 
 
 def _context(args: argparse.Namespace) -> StageContext:
-    return StageContext(jobs_root=args.jobs_dir, style=load_style(args.style))
+    return StageContext(
+        jobs_root=args.jobs_dir, style=load_style(args.style), out_dir=args.out_dir,
+        preview=getattr(args, "preview", False),
+    )
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -120,8 +181,11 @@ def cmd_run(args: argparse.Namespace) -> int:
     except StageError as err:
         print(f"Can't start: {err}", file=sys.stderr)
         return 1
-    if result.duplicate_of is not None:
-        done = result.duplicate_of
+    done = result.duplicate_of
+    if done is not None and done.output and done.output.kind == "preview" and not ctx.preview:
+        print(f"Rendering the final Reel for {done.id} (only a preview existed).")
+        return _report(run_pipeline(done, ctx, from_stage="render"))
+    if done is not None:
         print(f"Already made: {done.source_name} is job {done.id} (version {done.version}).")
         print("  To make another version on purpose: reelbox run --new-version <video>")
         return 0
@@ -173,17 +237,23 @@ def build_parser() -> argparse.ArgumentParser:
                         help="where job folders live (default: ./jobs)")
     parser.add_argument("--style", type=Path, default=None,
                         help="style guide YAML (default: config/style.yaml in the repo)")
+    parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR,
+                        help="where finished Reels go (default: ./out)")
     sub = parser.add_subparsers(dest="command", required=True)
 
     run = sub.add_parser("run", help="make a Reel from a recording")
     run.add_argument("video")
     run.add_argument("--new-version", action="store_true",
                      help="make a new version even if this recording was already done")
+    run.add_argument("--preview", action="store_true",
+                     help="fast low-resolution render into the job folder")
     run.set_defaults(func=cmd_run)
 
     rerun = sub.add_parser("rerun", help="run a job again, optionally from one stage")
     rerun.add_argument("job_id")
     rerun.add_argument("--from", dest="from_stage", choices=STAGE_NAMES, default=None)
+    rerun.add_argument("--preview", action="store_true",
+                       help="fast low-resolution render into the job folder")
     rerun.set_defaults(func=cmd_rerun)
 
     status = sub.add_parser("status", help="list jobs and their status")
