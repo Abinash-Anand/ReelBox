@@ -76,3 +76,8 @@ render:
   true_peak_db: -1.0
   loudness_range: 11
   fade_ms: 12
+
+watch:
+  poll_interval_s: 2    # how often `reelbox watch` checks the folder
+  settle_s: 5           # a recording must stop changing this long first (still being copied otherwise)
+  done_folder: done     # finished recordings move here (inside the watched folder); "" leaves them

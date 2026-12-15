@@ -27,6 +27,9 @@ Add an entry only after it has been run and seen to work. Format: `[area] sympto
 - [env] Whisper download got HTTP 429 from huggingface.co -> anonymous rate limit -> `HF_HUB_OFFLINE=1` uses the cached model (only `tiny` is cached in this container).
 - [llm] SAIA `qwen3.5-397b-a17b` / `qwen3.8-27b` took 35–180 s per hook pick and timed out (90 s, 2 tries) on a 25-sentence prompt -> big models slow or loaded on SAIA -> `llm.plan_model: deepseek-v4.1-flash-1017` (4–19 s, bare JSON). `gemma-4-31b-it` is fastest (1.5–8 s) but adds text around the JSON (extract_json copes) and chose weaker hooks.
 - [transcribe] Reel said "No text." for "No textbook." -> Whisper `small` ended `textbook.` early and added a touching low-confidence echo `book.` (p 0.24) holding the real audio; the LLM left the echo out -> `transcribe.merge_echoes` joins a word that repeats the previous word's end (touching, p <= 0.5; `transcription.echo_*` in style.yaml).
+- [watch] `kill -INT` didn't stop a `reelbox watch` started with `&` from a script -> non-interactive shells start background jobs with SIGINT ignored (SigIgn in /proc/<pid>/status) -> test Ctrl+C in the foreground: `timeout -s INT 6 reelbox watch <dir>` (exit 124 is timeout's own code).
+- [plan] model got 18 one-word "sentences" from a stage talk -> Whisper gave 50 words with no punctuation and zero gaps; `split_sentences` cut long runs at the first of equal pauses -> cut at the longest pause, ties nearest the middle, no piece under LONG_SENTENCE_WORDS // 4.
+- [render] real stage clip (−37 LUFS, TP −18.8) came out at −14 LUFS but +0.9 dBTP -> loudnorm (dynamic mode, ~23 dB gain) holds −1.0 in WAV; native AAC adds +1.2–3 dB on the densely limited peaks, erratically (lower TP targets, alimiter, compressor first: none reliable) -> NOT fixed; next: measure after encoding, then correct.
 
 ## Tuning log
 | Date | Parameter | From -> to | Score (train / held-out) | Kept? |

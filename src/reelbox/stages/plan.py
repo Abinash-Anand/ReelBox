@@ -263,7 +263,14 @@ def split_sentences(words: list[Word]) -> list[list[int]]:
         if len(sent) <= LONG_SENTENCE_WORDS:
             out.append(sent)
             continue
-        cut = max(range(1, len(sent)), key=lambda k: words[sent[k]].start - words[sent[k - 1]].end)
+        # Cut at the longest pause, never leaving a piece under a quarter of the limit;
+        # equal pauses (Whisper often gives none at all) go to the cut nearest the middle.
+        edge = LONG_SENTENCE_WORDS // 4
+        mid = len(sent) / 2
+        cut = max(
+            range(edge, len(sent) - edge + 1),
+            key=lambda k: (words[sent[k]].start - words[sent[k - 1]].end, -abs(k - mid)),
+        )
         pending.extend([sent[cut:], sent[:cut]])
     return out
 
