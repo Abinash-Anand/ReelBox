@@ -14,11 +14,10 @@ Max 40 lines. Update before each milestone commit and commit it with the code.
 
 ## Next step
 1. Add `Word`, `Transcript` to `src/reelbox/contracts.py` (test in `tests/test_contracts.py`).
-2. Write `src/reelbox/stages/transcribe.py :: transcribe()` behind a `Transcriber` protocol: `media.extract_audio()` -> 16 kHz mono wav, then the backend writes `transcript.json`. Test with a fake backend: `pytest -q --tb=short tests/test_transcribe.py`.
+2. Write `src/reelbox/stages/transcribe.py :: transcribe()` behind a `Transcriber` protocol: `media.extract_audio()` -> 16 kHz mono wav, then the backend writes `transcript.json`. Unit tests use a fake backend: `pytest -q --tb=short tests/test_transcribe.py`. Add faster-whisper to `pyproject.toml` and one slow test (marked) on espeak-ng EN and DE speech with the `tiny` model.
 3. Add `("transcribe", ...)` to `cli.STAGES`.
 
 ## Open questions
-- Transcription backend: local faster-whisper (default plan) or GWDG Whisper, which must return word timestamps. The cloud environment can't download Whisper models (huggingface.co isn't allowed), so the real model is tested on the laptop.
-- GWDG models for edit planning and light text tasks (user to paste `/v1/models` output).
-- Laptop OS and GPU; default max Reel length; caption font.
+- GWDG models for edit planning and light text tasks (user to paste `/v1/models` output). Until then build M5 with a fake LLM and the rule-based fallback.
+- A 10–15 s face clip from the user for the M4 framing test.
 - Default branch is still `claude/optimistic-bell-wuzs0p`; user to rename it to `main` on GitHub.

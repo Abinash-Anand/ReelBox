@@ -39,9 +39,12 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 | LLM steps use GWDG Academic Cloud / SAIA (OpenAI-compatible API) | User's academic access instead of a paid API or a heavy local model | 2026-12-15 |
 | Only transcript text goes to the LLM, never video | Fewer tokens, privacy, lower rate-limit use | 2026-12-15 |
 | Style guide and moods in YAML | Changing the look never touches code | 2026-12-15 |
+| Transcription: local faster-whisper, audio passed as 16 kHz numpy samples | Word timestamps and EN/DE detection verified on test speech; GWDG Whisper can be added later as a second backend | 2026-12-15 |
+| Default max Reel length 60 s (`crisp` 45 s), in `config/style.yaml` | User accepted defaults; change any time | 2026-12-15 |
+| Caption font: Montserrat Bold (SIL Open Font License), bundled in `config/fonts/` | Open licence, readable on phones; swap in the style guide | 2026-12-15 |
+| Assume a CPU-only laptop: Whisper `small` int8 by default, model set in the style guide | Works everywhere; a GPU only makes it faster | 2026-12-15 |
+| Speech test clips generated with espeak-ng (EN and DE) | No real recordings in the repo; real-voice checks happen on the laptop | 2026-12-15 |
 
 ## Open questions
-- Which GWDG models to use for edit planning and light text tasks (pending the user's `/v1/models` list).
-- Transcription: local faster-whisper, or GWDG Whisper if it returns word-level timestamps.
-- Laptop OS and GPU (affects transcription speed and the ffmpeg encoder).
-- Default maximum Reel length (proposal: 60 s, `crisp` 45 s) and the caption font.
+- Which GWDG models to use for edit planning and light text tasks (pending the user's `/v1/models` list); until then M5 is built against a fake LLM.
+- A 10–15 s clip of the user talking, for the M4 face-framing test.
