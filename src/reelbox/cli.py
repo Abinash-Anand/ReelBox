@@ -237,9 +237,9 @@ def _report(job: Job) -> int:
     return 1
 
 
-def _context(args: argparse.Namespace) -> StageContext:
+def _context(args: argparse.Namespace, mood: str | None) -> StageContext:
     return StageContext(
-        jobs_root=args.jobs_dir, style=load_style(args.style), out_dir=args.out_dir,
+        jobs_root=args.jobs_dir, style=load_style(args.style, mood), out_dir=args.out_dir,
         preview=getattr(args, "preview", False),
         refresh_llm=getattr(args, "refresh_llm", False),
     )
@@ -248,19 +248,30 @@ def _context(args: argparse.Namespace) -> StageContext:
 def cmd_run(args: argparse.Namespace) -> int:
     jobs_root: Path = args.jobs_dir
     try:
-        ctx = _context(args)
+        ctx = _context(args, args.mood)
         result = ingest.create_job(Path(args.video), jobs_root, new_version=args.new_version)
+        if result.resumed and args.mood is None and result.job.mood:
+            ctx = _context(args, result.job.mood)  # an unfinished job keeps its mood
     except StageError as err:
         print(f"Can't start: {err}", file=sys.stderr)
         return 1
     done = result.duplicate_of
     if done is not None and done.output and done.output.kind == "preview" and not ctx.preview:
+        if args.mood is None and done.mood:
+            ctx = _context(args, done.mood)  # the final matches the preview's mood
+        same_mood = ctx.style.mood == done.mood
+        done.mood = ctx.style.mood
         print(f"Rendering the final Reel for {done.id} (only a preview existed).")
-        return _report(run_pipeline(done, ctx, from_stage="render"))
+        return _report(run_pipeline(done, ctx, from_stage="render" if same_mood else "plan"))
     if done is not None:
-        print(f"Already made: {done.source_name} is job {done.id} (version {done.version}).")
+        print(f"Already made: {done.source_name} is job {done.id} (version {done.version}"
+              + (f", mood {done.mood}" if done.mood else "") + ").")
         print("  To make another version on purpose: reelbox run --new-version <video>")
+        if args.mood and args.mood != done.mood:
+            print(f"  For the {args.mood} mood: "
+                  f"reelbox --mood {args.mood} run --new-version <video>")
         return 0
+    result.job.mood = ctx.style.mood
     if result.resumed:
         print(f"Picking up unfinished job {result.job.id}.")
     else:
@@ -276,10 +287,15 @@ def cmd_rerun(args: argparse.Namespace) -> int:
         print(f"No job called {args.job_id}. List jobs with: reelbox status", file=sys.stderr)
         return 1
     try:
-        ctx = _context(args)
+        ctx = _context(args, args.mood or job.mood)  # a rerun keeps the job's mood
     except StageError as err:
         print(f"Can't start: {err}", file=sys.stderr)
         return 1
+    if args.mood and args.mood != job.mood:
+        print(f"Switching {job.id} to the {args.mood} mood.")
+        if args.from_stage in ("frame", "render"):
+            print("  Pacing and captions change only from the plan stage: --from plan")
+    job.mood = ctx.style.mood
     if not Path(job.source_path).is_file():
         print(f"The recording for {job.id} is gone: {job.source_path}", file=sys.stderr)
         return 1
@@ -297,7 +313,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         print("No jobs yet. Start one with: reelbox run <video>")
         return 0
     for job in jobs:
-        print(f"{job.id}  {job.status.value:<15}  {job.source_name}")
+        mood = f"  [{job.mood}]" if job.mood else ""
+        print(f"{job.id}  {job.status.value:<15}  {job.source_name}{mood}")
         if job.message and job.status is not JobStatus.DONE:
             print(f"    {job.message}")
     return 0
@@ -311,6 +328,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="style guide YAML (default: config/style.yaml in the repo)")
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR,
                         help="where finished Reels go (default: ./out)")
+    parser.add_argument("--mood", default=None,
+                        help="preset from config/presets/, e.g. crisp or calm "
+                             "(default: the plain style guide; rerun keeps the job's mood)")
     sub = parser.add_subparsers(dest="command", required=True)
 
     run = sub.add_parser("run", help="make a Reel from a recording")

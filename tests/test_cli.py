@@ -234,3 +234,41 @@ def test_bad_pick_and_missing_key_fall_back(
     assert _run(tmp_path, "rerun", job.id, "--from", "plan") == 0
     job = load_job(tmp_path / "jobs", job.id)
     assert any("GWDG_API_KEY is not set" in w for w in job.warnings)
+
+
+PAUSED = [Word(text="Hello", start=0.5, end=0.9, probability=0.9),
+          Word(text="world", start=1.9, end=2.3, probability=0.9)]
+
+
+def test_mood_is_used_kept_on_rerun_and_switchable(
+    clips: dict[str, Path], tmp_path: Path, fake_whisper: FakeTranscriber,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake_whisper.words = PAUSED
+    assert _run(tmp_path, "--mood", "crisp", "run", str(clips["ok"])) == 0
+    [job] = list_jobs(tmp_path / "jobs")
+    assert job.mood == "crisp"
+    crisp = _plan(tmp_path, job.id).duration
+
+    assert _run(tmp_path, "rerun", job.id, "--from", "plan") == 0  # keeps crisp
+    assert load_job(tmp_path / "jobs", job.id).mood == "crisp"
+    assert _plan(tmp_path, job.id).duration == pytest.approx(crisp)
+
+    assert _run(tmp_path, "--mood", "calm", "rerun", job.id, "--from", "plan") == 0
+    assert load_job(tmp_path / "jobs", job.id).mood == "calm"
+    assert _plan(tmp_path, job.id).duration > crisp + 0.3  # longer pause kept
+    _run(tmp_path, "status")
+    out = capsys.readouterr().out
+    assert "Switching" in out and "[calm]" in out
+
+    assert _run(tmp_path, "--mood", "crisp", "run", str(clips["ok"])) == 0
+    assert "--mood crisp run --new-version" in capsys.readouterr().out
+
+
+def test_unknown_mood_stops_before_any_job(
+    clips: dict[str, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run(tmp_path, "--mood", "loud", "run", str(clips["ok"])) == 1
+    err = capsys.readouterr().err
+    assert "no mood called 'loud'" in err and "calm, crisp" in err
+    assert list_jobs(tmp_path / "jobs") == []
