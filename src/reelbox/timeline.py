@@ -21,3 +21,13 @@ def to_output(segments: Sequence[Segment], t: float) -> float:
 
 def output_duration(segments: Sequence[Segment]) -> float:
     return sum(s.duration for s in segments)
+
+
+def to_source(segments: Sequence[Segment], t_out: float) -> float:
+    """Source time shown at output time t_out (the inverse of to_output)."""
+    offset = 0.0
+    for seg in segments:
+        if t_out < offset + seg.duration:  # a cut point shows the next segment
+            return seg.start + max(0.0, t_out - offset)
+        offset += seg.duration
+    return segments[-1].end if segments else t_out

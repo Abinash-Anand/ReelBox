@@ -30,4 +30,7 @@ def load_style(path: Path | None = None) -> Style:
     font = Path(style.base_dir) / style.captions.font_file
     if not font.is_file():
         raise StageError(f"Caption font not found: {font}.", "Fix captions.font_file.")
+    model = Path(style.base_dir) / style.framing.face_model
+    if not model.is_file():
+        raise StageError(f"Face model not found: {model}.", "Fix framing.face_model.")
     return style

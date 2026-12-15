@@ -178,6 +178,21 @@ class RenderStyle(BaseModel):
     fade_ms: int = Field(ge=0)  # tiny audio fade at every cut, avoids clicks
 
 
+class FramingStyle(BaseModel):
+    face_model: str  # relative to the style file's folder
+    min_confidence: float = Field(gt=0, le=1)
+    sample_fps: float = Field(gt=0)  # frames per second checked for faces
+    min_face_ratio: float = Field(ge=0, le=1)  # below this share of frames with a face: centre crop
+    face_target_y: float = Field(gt=0, lt=1)  # face centre height in the frame, from the top
+    dead_zone: float = Field(ge=0)  # ignore face moves smaller than this share of crop width
+    max_speed: float = Field(gt=0)  # max crop move per second, as a share of crop width
+    max_scale: float = Field(ge=1)  # largest zoom used to lift a low face out of the UI zone
+    zoom_scale: float = Field(ge=1)  # punch-in size at story beats; 1.0 turns zooms off
+    zoom_every_s: float = Field(gt=0)  # at most one zoom per this many output seconds
+    zoom_hold_s: float = Field(gt=0)
+    zoom_ramp_s: float = Field(ge=0)
+
+
 class Style(BaseModel):
     """The style guide, loaded from config/style.yaml. Later milestones add sections."""
 
@@ -186,6 +201,7 @@ class Style(BaseModel):
     captions: CaptionStyle
     safe_zone: SafeZone
     render: RenderStyle
+    framing: FramingStyle
     base_dir: str = ""  # set by the loader: folder of the style file, for relative paths
 
 
@@ -236,13 +252,38 @@ class CropBox(BaseModel):
     height: int = Field(gt=0)
 
 
+class FacePoint(BaseModel):
+    """Smoothed face centre at source time t, in upright source pixels."""
+
+    t: float = Field(ge=0)
+    x: float
+    y: float
+
+
+class Zoom(BaseModel):
+    """A gentle punch-in between start and end (source seconds)."""
+
+    start: float = Field(ge=0)
+    end: float = Field(ge=0)
+    scale: float = Field(ge=1)
+    ramp_s: float = Field(ge=0)
+
+
 class Framing(BaseModel):
-    """Stored as jobs/<id>/framing.json. Pixel values are in the upright source frame."""
+    """Stored as jobs/<id>/framing.json. Pixel values are in the upright source frame.
+
+    `crop` is the full 9:16 box at zoom 1. With a face path the box follows the face,
+    keeping it at `face_target_y` of the box height when the frame allows.
+    """
 
     source_width: int = Field(gt=0)
     source_height: int = Field(gt=0)
     crop: CropBox
-    method: str = "center"  # "center" (M3) or "face" (M4)
+    method: str = "center"  # "center" or "face"
+    path: list[FacePoint] = Field(default_factory=list)
+    face_target_y: float = 0.5
+    base_scale: float = Field(default=1.0, ge=1)
+    zooms: list[Zoom] = Field(default_factory=list)
 
 
 class Output(BaseModel):
