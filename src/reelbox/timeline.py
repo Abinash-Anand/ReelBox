@@ -7,16 +7,33 @@ from collections.abc import Sequence
 from reelbox.contracts import Segment
 
 
-def to_output(segments: Sequence[Segment], t: float) -> float:
-    """Output time of source time `t`. Times inside a removed gap map to where the cut is."""
-    offset = 0.0
+def to_output(segments: Sequence[Segment], t: float, not_before: float | None = None) -> float:
+    """Output time of source time `t`. Times inside a removed gap map to where the cut is.
+
+    Segments are in output order, which need not be source order (a hook moved to the front).
+    A time on a cut shared by two segments maps to the first match at or after `not_before`,
+    so an end time can be kept after its start time.
+    """
+    offsets: list[float] = []
+    total = 0.0
     for seg in segments:
-        if t < seg.start:
-            return offset
-        if t <= seg.end:
-            return offset + (t - seg.start)
-        offset += seg.duration
-    return offset
+        offsets.append(total)
+        total += seg.duration
+    inside = [off + (t - seg.start) for seg, off in zip(segments, offsets, strict=True)
+              if seg.start <= t <= seg.end]
+    if inside:
+        if not_before is not None:
+            for value in inside:
+                if value >= not_before - 1e-9:
+                    return value
+        return inside[0]
+    later = [(seg.start, off) for seg, off in zip(segments, offsets, strict=True) if seg.start > t]
+    if later:  # in a gap: where the next kept source moment plays
+        return min(later)[1]
+    if not segments:
+        return 0.0
+    last = max(range(len(segments)), key=lambda i: segments[i].end)
+    return offsets[last] + segments[last].duration
 
 
 def output_duration(segments: Sequence[Segment]) -> float:
