@@ -103,6 +103,17 @@ graphics:
   accent_pop_ms: 120
   accent_min_letters: 5   # shorter words (without digits) aren't accented
 
+# Voice cleanup for Reels with speech (scenery keeps its natural sound); 0 = that step off.
+voice:
+  enabled: true
+  highpass_hz: 80             # rumble, handling noise, wind thumps
+  denoise_db: 12              # FFT noise reduction (afftdn), tracking the room's noise
+  denoise_floor_db: -50
+  deess: 0.3                  # tames sharp "s" sounds
+  compress_ratio: 2.5         # evens loud and soft words...
+  compress_threshold_db: -24  # ...above this level
+  presence_db: 2              # a little lift around 3 kHz for clarity
+
 # Hook and story selection (sends the transcript text). GWDG may also get video, frames and audio: SPEC, GWDG first.
 llm:
   enabled: true

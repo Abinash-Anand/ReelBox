@@ -603,6 +603,7 @@ def render(
         warnings += upscaled[:1]
     target = job_dir / PREVIEW_FILE if preview else out_path
     audio = audio_style(plan, style.render)
+    voice = style.voice if plan.captions else None  # scenery keeps its natural sound
     media.render_reel(
         pieces=pieces,
         target=target,
@@ -613,6 +614,7 @@ def render(
         fps=fps,
         render=audio,
         two_pass_loudness=not preview,
+        voice=voice,
     )
     if not preview:
         cuts = media.piece_cuts(pieces)
@@ -625,6 +627,7 @@ def render(
                 render=audio,
                 true_peak_db=step.true_peak_db,
                 audio_bitrate=step.audio_bitrate,
+                voice=voice,
             )
 
         _, notes = settle_loudness(

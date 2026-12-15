@@ -74,7 +74,7 @@ video, audio models); the laptop (RTX 3050 Ti 4 GB, 16 GB RAM) does only what GW
 - [x] Media client: `media.proxy_still/proxy_clip`, `llm.Attachment`, `llm.ask_cached` (answers in `jobs/<id>/llm/<name>.json`); `llm.vision_model` gemma-4-31b-it, `llm.video_model` glm-5.3-flash.
 
 ## Phase 9: Clean voice
-- [ ] Noise and room-echo removal, even tone across clips; headroom for an Instagram song.
+- [x] Voice cleanup (`voice:`: high-pass 80 Hz, afftdn 12 dB, de-esser, 2.5:1 compressor, +2 dB presence) for Reels with speech; eval `voice_snr_db`. Tune 21.7 -> 22.9, held-out 33.1 -> 36.5, full talk 29.7 -> 31.8 dB; levels unchanged (−14 LUFS, song added in Instagram on top). Echo removal: no ffmpeg filter does it well; left.
 
 ## Phase 10: Captions at CapCut level
 - [ ] The current word lights up; key words bigger or coloured.

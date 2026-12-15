@@ -394,6 +394,19 @@ class EvalStyle(BaseModel):
     same_within: float = Field(ge=0)  # before/after: relative changes below this are "same"
 
 
+class VoiceStyle(BaseModel):
+    """Voice cleanup before levelling, for Reels with speech (ffmpeg filters; 0 = off)."""
+
+    enabled: bool = False
+    highpass_hz: float = Field(default=80, ge=0)  # rumble, handling noise, wind thumps
+    denoise_db: float = Field(default=12, ge=0, le=97)  # afftdn noise reduction
+    denoise_floor_db: float = Field(default=-50, ge=-80, le=-20)  # afftdn starting noise floor
+    deess: float = Field(default=0.0, ge=0, le=1)  # deesser intensity
+    compress_ratio: float = Field(default=1.0, ge=1, le=20)  # 1 = off
+    compress_threshold_db: float = Field(default=-24, le=0)
+    presence_db: float = Field(default=0.0, ge=-12, le=12)  # lift around 3 kHz: clarity
+
+
 class Style(BaseModel):
     """The style guide, loaded from config/style.yaml, with a mood's overrides merged in."""
 
@@ -406,6 +419,7 @@ class Style(BaseModel):
     motion: MotionStyle
     transitions: TransitionStyle = Field(default_factory=TransitionStyle)
     graphics: GraphicsStyle = Field(default_factory=GraphicsStyle)
+    voice: VoiceStyle = Field(default_factory=VoiceStyle)
     llm: LLMStyle
     watch: WatchStyle
     eval: EvalStyle

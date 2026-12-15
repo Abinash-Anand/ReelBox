@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 import numpy as np
+from numpy.typing import NDArray
 from PIL import Image, ImageDraw
 
 from reelbox import media
@@ -54,6 +55,7 @@ DIRECTION: dict[str, str | None] = {
     "crop_speed_p95": "lower",
     "crop_reversals_per_s": "lower",
     "caption_lag_ms": "lower",
+    "voice_snr_db": "higher",
     "shortest_segment_s": None,
     "cuts_per_min": None,
     "zooms_per_min": None,
@@ -65,6 +67,25 @@ DIRECTION: dict[str, str | None] = {
     "transitions": None,
     "accents_per_min": None,
 }
+
+
+SNR_FRAME_S = 0.05
+DIGITAL_SILENCE_DB = -90.0
+
+
+def voice_snr_db(samples: NDArray[np.float32], rate: int) -> float | None:
+    """Speech level (95th percentile of 50 ms frames) over the noise floor (10th percentile),
+    in dB; digital silence (made, not recorded) is left out. None for too little audio."""
+    n = int(rate * SNR_FRAME_S)
+    frames = len(samples) // n
+    if frames < 20:
+        return None
+    rms = np.sqrt(np.mean(samples[: frames * n].reshape(frames, n) ** 2, axis=1))
+    db = 20 * np.log10(np.maximum(rms, 1e-9))
+    db = db[db > DIGITAL_SILENCE_DB]
+    if len(db) < 20:
+        return None
+    return float(np.percentile(db, 95) - np.percentile(db, 10))
 
 
 def style_digest(style: Style) -> str:
@@ -312,6 +333,11 @@ def evaluate(job: Job, job_dir: Path, style: Style, label: str) -> EvalReport:
     if steps:
         metrics["jump_level_step_db_max"] = round(max(steps), 2)
         metrics["jump_level_step_db_mean"] = round(sum(steps) / len(steps), 2)
+    if files.plan.captions:  # speech: how far the voice stands above the room
+        samples, rate = media.load_pcm16(media.extract_audio(reel, workdir / "reel_audio.wav"))
+        snr = voice_snr_db(samples, rate)
+        if snr is not None:
+            metrics["voice_snr_db"] = round(snr, 1)
     length = output_duration(segments, shift)
     hard["length_matches_plan"] = abs(info.duration_s - length) <= 0.1
     metrics["length_s"] = round(length, 2)

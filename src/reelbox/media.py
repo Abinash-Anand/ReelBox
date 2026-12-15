@@ -16,7 +16,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from reelbox.contracts import EncodeStyle, MediaInfo, RenderStyle, StageError
+from reelbox.contracts import EncodeStyle, MediaInfo, RenderStyle, StageError, VoiceStyle
 
 FFPROBE_TIMEOUT_S = 60
 
@@ -257,8 +257,38 @@ def _audio_inputs(cuts: list[Cut], first_index: int) -> tuple[list[str], list[in
     return args, index
 
 
-def _audio_chain(cuts: list[Cut], index: list[int | None], fade_s: float) -> str:
-    """Cut, fade and join the audio pieces (48 kHz stereo): label [ac]."""
+def voice_filter(voice: VoiceStyle | None) -> str:
+    """The voice cleanup chain ("" when off): rumble out, noise down, sibilance tamed,
+    dynamics evened, presence lifted. Runs on the joined audio, before levelling."""
+    if voice is None or not voice.enabled:
+        return ""
+    steps = []
+    if voice.highpass_hz > 0:
+        steps.append(f"highpass=f={voice.highpass_hz:g}:poles=2")
+    if voice.denoise_db > 0:
+        steps.append(f"afftdn=nr={voice.denoise_db:g}:nf={voice.denoise_floor_db:g}:tn=1")
+    if voice.deess > 0:
+        steps.append(f"deesser=i={voice.deess:g}")
+    if voice.compress_ratio > 1:
+        threshold = 10 ** (voice.compress_threshold_db / 20)
+        steps.append(f"acompressor=threshold={threshold:.5f}:ratio={voice.compress_ratio:g}"
+                     ":attack=10:release=150")
+    if voice.presence_db != 0:
+        steps.append(f"equalizer=f=3000:t=o:w=1.2:g={voice.presence_db:g}")
+    return ",".join(steps)
+
+
+def _audio_chain(cuts: list[Cut], index: list[int | None], fade_s: float,
+                 voice: VoiceStyle | None = None) -> str:
+    """Cut, fade, join and (with `voice`) clean the audio pieces (48 kHz stereo): label [ac]."""
+    clean = voice_filter(voice)
+    return _join_audio(cuts, index, fade_s, "[acr]" if clean else "[ac]") + (
+        f";\n[acr]{clean}[ac]" if clean else ""
+    )
+
+
+def _join_audio(cuts: list[Cut], index: list[int | None], fade_s: float, end: str) -> str:
+    """Cut, fade and join the audio pieces (48 kHz stereo): label `end`."""
     parts: list[str] = []
     uses: dict[int, int] = {}
     for i in index:
@@ -294,13 +324,13 @@ def _audio_chain(cuts: list[Cut], index: list[int | None], fade_s: float) -> str
         else:
             runs[-1].append(j)
     for r, run in enumerate(runs):
-        label = "[ac]" if len(runs) == 1 else f"[r{r}]"
+        label = end if len(runs) == 1 else f"[r{r}]"
         ins = "".join(f"[a{j}]" for j in run)
         parts.append(f"{ins}concat=n={len(run)}:v=0:a=1{label}" if len(run) > 1
                      else f"{ins}anull{label}")
     last = "[r0]"
     for r in range(1, len(runs)):
-        out = "[ac]" if r == len(runs) - 1 else f"[x{r}]"
+        out = end if r == len(runs) - 1 else f"[x{r}]"
         d = cuts[runs[r][0]].overlap
         parts.append(f"{last}[r{r}]acrossfade=d={d:.6f}:c1=tri:c2=tri{out}")
         last = out
@@ -323,11 +353,12 @@ def measure_loudness(
 def measure_cuts(
     cuts: list[Cut], workdir: Path, fade_s: float,
     target_i: float = -14.0, target_tp: float = -1.0, target_lra: float = 11.0,
+    voice: VoiceStyle | None = None,
 ) -> LoudnessStats:
     """Loudness of the cut and joined audio. Pass the render's `fade_s` so the measured
     audio is exactly the audio that gets levelled."""
     args, index = _audio_inputs(cuts, 0)
-    graph = (_audio_chain(cuts, index, fade_s) + ";\n[ac]"
+    graph = (_audio_chain(cuts, index, fade_s, voice) + ";\n[ac]"
              + _loudnorm_args(target_i, target_tp, target_lra) + "[out]")
     return _measure(args, graph, workdir)
 
@@ -345,6 +376,7 @@ def _measure(inputs: list[str], graph: str, workdir: Path) -> LoudnessStats:
 
 def _loudnorm(
     cuts: list[Cut], workdir: Path, render: RenderStyle, true_peak_db: float, two_pass: bool,
+    voice: VoiceStyle | None = None,
 ) -> str:
     """The loudnorm filter for the cut audio; two passes measure first, for an exact level."""
     norm = f"loudnorm=I={render.loudness_lufs}:TP={true_peak_db}:LRA={render.loudness_range}"
@@ -353,7 +385,7 @@ def _loudnorm(
     if two_pass:
         stats = measure_cuts(
             cuts, workdir, render.fade_ms / 1000,
-            render.loudness_lufs, true_peak_db, render.loudness_range,
+            render.loudness_lufs, true_peak_db, render.loudness_range, voice,
         )
         if is_silent(stats):
             return "anull"  # levelling silence gives NaN samples
@@ -373,12 +405,13 @@ def replace_audio(
     render: RenderStyle,
     true_peak_db: float,
     audio_bitrate: str,
+    voice: VoiceStyle | None = None,
 ) -> Path:
     """Re-level and re-encode only the Reel's audio (from the clips), copying its video."""
-    norm = _loudnorm(cuts, workdir, render, true_peak_db, two_pass=True)
+    norm = _loudnorm(cuts, workdir, render, true_peak_db, two_pass=True, voice=voice)
     args, index = _audio_inputs(cuts, 0)
     reel_input = len(args) // 4  # each audio input is: -t <s> -i <path>
-    graph = (_audio_chain(cuts, index, render.fade_ms / 1000)
+    graph = (_audio_chain(cuts, index, render.fade_ms / 1000, voice)
              + f";\n[ac]{norm},aresample=48000[aout]")
     script = workdir / "audio.filter"
     script.write_text(graph, encoding="utf-8")
@@ -463,6 +496,7 @@ def render_reel(
     fps: float,
     render: RenderStyle,
     two_pass_loudness: bool,
+    voice: VoiceStyle | None = None,
 ) -> Path:
     """Cut, crop, scale, caption and loudness-level the clips into a vertical H.264/AAC file.
 
@@ -497,10 +531,10 @@ def render_reel(
         video = _join_video(chains, pieces, rate) + "[vj]" + finish
     cuts = piece_cuts(pieces)
     audio_args, index = _audio_inputs(cuts, len(pieces))
-    norm = _loudnorm(cuts, workdir, render, render.true_peak_db, two_pass_loudness)
+    norm = _loudnorm(cuts, workdir, render, render.true_peak_db, two_pass_loudness, voice)
     graph = ";\n".join([
         video,
-        _audio_chain(cuts, index, render.fade_ms / 1000),
+        _audio_chain(cuts, index, render.fade_ms / 1000, voice),
         f"[ac]{norm},aresample=48000[aout]",
     ])
     script = workdir / "render.filter"

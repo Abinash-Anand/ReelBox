@@ -69,3 +69,26 @@ def test_proxy_still_and_clip_for_the_models(clips: dict[str, Path]) -> None:
     assert still[:2] == b"\xff\xd8"  # JPEG
     clip = media.proxy_clip(clips["ok"], 0.5, 2.0, 120, 4)
     assert b"ftyp" in clip[:64]
+
+
+def test_voice_filter_builds_only_the_steps_turned_on() -> None:
+    from reelbox.contracts import VoiceStyle
+
+    assert media.voice_filter(None) == ""
+    assert media.voice_filter(VoiceStyle(enabled=False)) == ""
+    full = media.voice_filter(VoiceStyle(enabled=True, deess=0.3, compress_ratio=2.5,
+                                         presence_db=2))
+    assert full.split(",")[0].startswith("highpass=f=80")
+    for step in ("afftdn=nr=12", "deesser=i=0.3", "acompressor=", "equalizer=f=3000"):
+        assert step in full
+    bare = media.voice_filter(VoiceStyle(enabled=True, highpass_hz=0, denoise_db=0))
+    assert bare == ""
+
+
+def test_voice_cleanup_runs_inside_the_loudness_pass(speech_clip: Path, tmp_path: Path) -> None:
+    from reelbox.contracts import VoiceStyle
+
+    cuts = [media.Cut(path=speech_clip, start=0.0, end=3.0)]
+    voice = VoiceStyle(enabled=True, deess=0.3, compress_ratio=2.5, presence_db=2)
+    stats = media.measure_cuts(cuts, tmp_path, 0.012, voice=voice)
+    assert -40 < stats.integrated < 0

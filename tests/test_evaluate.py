@@ -132,3 +132,17 @@ def test_contact_times_cover_cuts_and_stay_inside_the_reel() -> None:
     times = evaluate.contact_times(5.0, [2.5], 2.0, 30)
     assert times == [0.0, 2.0, 2.47, 2.52, 4.0]
     assert evaluate.contact_times(4.0, [], 2.0, 30) == [0.0, 2.0]
+
+
+def test_voice_snr_is_speech_over_the_noise_floor() -> None:
+    import numpy as np
+
+    from reelbox.evaluate import voice_snr_db
+
+    rate = 16000
+    t = np.arange(rate * 4) / rate
+    noise = 0.001 * np.random.default_rng(1).standard_normal(len(t))
+    speech = np.where((t % 1.0) < 0.6, 0.3 * np.sin(2 * np.pi * 220 * t), 0.0)
+    snr = voice_snr_db((speech + noise).astype(np.float32), rate)
+    assert snr is not None and 45 < snr < 55  # 0.21 rms vs 0.001 rms
+    assert voice_snr_db(np.zeros(rate, dtype=np.float32), rate) is None  # digital silence
