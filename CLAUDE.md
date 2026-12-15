@@ -17,6 +17,7 @@ A personal CLI studio that turns raw talking-head recordings into captioned vert
 | :--- | :--- |
 | Scope, acceptance criteria, decisions | `docs/SPEC.md` |
 | Pipeline flow and symbols | `docs/DAG.md` |
+| Plan for the polishing phase (phases, open decisions); feature designs | `docs/TASKLIST.md`; `docs/features/` |
 | Contracts (pydantic schemas) | `src/reelbox/contracts.py` |
 | Current state and next step (loaded at start) | `.claude/docs/HANDOFF.md` |
 | Verified quirks and tuning log | `.claude/docs/MEMO.md` |

@@ -3,7 +3,7 @@
 Max 40 lines. Update before each milestone commit and commit it with the code.
 
 ## Current focus
-- v1 (M1–M5 plus moods) is built and checked with the real model. M6 started at the user's request: M6a watch folder is built. Tuning harness and more presets are still out of scope: ask first. Waiting on the user for a real recording (face + voice).
+- Polishing phase, planned in `docs/TASKLIST.md` (Phases 0–6) with designs in `docs/features/` (all `draft`). Waiting on the user's open decisions D1–D5 there (phase order, default output format, title text source, watch subfolders, Stuttgart clips). Next: Phase 0 housekeeping, then Phase 1 peak fix. Feature code starts only after its doc is approved (`/o1-feature`).
 
 ## Completed and verified
 - M1 Skeleton; M2 Transcription; M3 First complete Reel; M4 Framing (face path, lift, zooms).
@@ -21,11 +21,11 @@ Max 40 lines. Update before each milestone commit and commit it with the code.
 - First real recording (2026-12-15): user's Codex hackathon stage talk (60 s, vertical 1080×1920 HEVC 60 fps, full-body presenter). Face found, no warnings; 42.2 s Reel, hook "…the staircase can be a major issue…", rambling start and cut-off end dropped, captions clear. Found + fixed: unpunctuated runs split into one-word sentences (`split_sentences`). Clip kept out of git.
 
 ## Next step
-1. Fix true peak after AAC (SPEC criterion 5 fails on quiet real audio: +0.9 dBTP, see MEMO): measure the encoded file; if over, re-encode only the audio with a correction and remux; test on the hackathon clip and the fixtures.
-2. With the user's real recording: `reelbox run <clip>`; check the hook and `llm_pick.json`. Tune `plan.STORY_SYSTEM` only if picks are poor (offline, over several clips).
-3. With the user's 10–15 s face clip (kept out of git): add a slow test that reads its path from an env var, replacing the synthetic face check.
+1. Phase 0 in `docs/TASKLIST.md`: fix the mypy error in `tests/test_frame.py:103`, then `mypy src tests` in the commit check; move the new features into SPEC once D1 is answered.
+2. Phase 1: true peak after AAC (+0.9 dBTP on the hackathon clip, see MEMO): measure the encoded file, correct the audio only, remux.
+3. Then Phase 2 (tuning harness), with the baseline on the hackathon clip.
 
 ## Open questions
-- A 10–15 s face clip from the user to replace the synthetic face test.
-- Default branch is still `claude/optimistic-bell-wuzs0p`; user to rename it to `main` on GitHub.
-- Rest of M6 (tuning harness, more presets)? Still out of scope in `docs/SPEC.md`.
+- User decisions D1–D5 in `docs/TASKLIST.md`.
+- PR [#3](https://github.com/Abinash-Anand/ReelBox/pull/3) (watch folder, sentence split) open for the user to merge; default branch still `claude/optimistic-bell-wuzs0p` (user to rename to `main`).
+- A 10–15 s face close-up from the user, for a real framing test.
