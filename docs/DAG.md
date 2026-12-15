@@ -9,7 +9,7 @@ All paths are planned until their milestone is built. Each stage reads the previ
    v  src/reelbox/stages/ingest.py :: create_job(), check_input()   (M1, built)
 [jobs/<id>/job.json]          schema: Job  (written only by cli.run_pipeline via store.save_job)
    |
-   v  src/reelbox/stages/transcribe.py :: transcribe()      (M2)
+   v  src/reelbox/stages/transcribe.py :: transcribe()      (M2, built)
 [jobs/<id>/audio.wav, transcript.json]   schema: Transcript
    |
    v  src/reelbox/stages/plan.py :: plan_edit()             (M3 rules, M5 LLM hook/story)
@@ -25,16 +25,17 @@ All paths are planned until their milestone is built. Each stage reads the previ
 ## Symbols
 | Symbol | File | Test |
 | :--- | :--- | :--- |
-| `Job`, `JobStatus`, `MediaInfo`, `StageRecord`, `StageError` (built); `Transcript`, `EditPlan`, `Framing`, `Style` (planned) | `src/reelbox/contracts.py` | `tests/test_contracts.py` |
+| `Job`, `JobStatus`, `MediaInfo`, `StageRecord`, `StageError`, `Word`, `Transcript`, `Style` (built); `EditPlan`, `Framing` (planned) | `src/reelbox/contracts.py` | `tests/test_contracts.py` |
+| `load_style` (reads `config/style.yaml`) | `src/reelbox/config.py` | `tests/test_contracts.py` |
 | `create_job`, `check_input`, `IngestResult` | `src/reelbox/stages/ingest.py` | `tests/test_ingest.py` |
-| `probe` (only ffmpeg/ffprobe caller) | `src/reelbox/media.py` | `tests/test_media.py` |
-| `save_job`, `load_job`, `list_jobs`, `jobs_for_hash` | `src/reelbox/store.py` | via `tests/test_ingest.py`, `tests/test_cli.py` |
-| `transcribe` | `src/reelbox/stages/transcribe.py` | `tests/test_transcribe.py` |
+| `probe`, `extract_audio`, `load_pcm16` (only ffmpeg/ffprobe caller) | `src/reelbox/media.py` | `tests/test_media.py` |
+| `save_job`, `load_job`, `list_jobs`, `jobs_for_hash`, `save_artifact`, `load_artifact` | `src/reelbox/store.py` | via `tests/test_ingest.py`, `tests/test_cli.py` |
+| `transcribe`, `Transcriber`, `FasterWhisperBackend`, `clean_words` | `src/reelbox/stages/transcribe.py` | `tests/test_transcribe.py` (`-m slow`: real Whisper) |
 | `plan_edit` | `src/reelbox/stages/plan.py` | `tests/test_plan.py` |
 | `plan_framing` | `src/reelbox/stages/frame.py` | `tests/test_frame.py` |
 | `render` | `src/reelbox/stages/render.py` | `tests/test_render.py` |
 | `LLMClient` (GWDG, OpenAI-compatible) | `src/reelbox/llm.py` | `tests/test_llm.py` |
-| `run_pipeline`, `STAGES`, `main` (built) | `src/reelbox/cli.py` | `tests/test_cli.py` |
+| `run_pipeline`, `STAGES`, `StageContext`, `make_transcriber`, `main` (built) | `src/reelbox/cli.py` | `tests/test_cli.py` (fake Whisper) |
 
 ## Isolation rules
 - Stages import contracts from `src/reelbox/contracts.py`, never from each other.

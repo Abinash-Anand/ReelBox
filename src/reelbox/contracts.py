@@ -52,6 +52,7 @@ class StageRecord(BaseModel):
     started_at: datetime
     finished_at: datetime | None = None
     message: str = ""
+    warnings: list[str] = Field(default_factory=list)
 
 
 def utc_now() -> datetime:

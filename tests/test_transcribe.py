@@ -4,12 +4,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from numpy.typing import NDArray
 
+from conftest import FakeTranscriber
 from reelbox.config import load_style
-from reelbox.contracts import StageError, Transcript, TranscriptionStyle, Word
+from reelbox.contracts import StageError, Transcript, TranscriptionStyle
 from reelbox.stages.transcribe import (
-    BackendOutput,
     FasterWhisperBackend,
     clean_words,
     transcribe,
@@ -21,23 +20,8 @@ STYLE = TranscriptionStyle(
 )
 
 
-class FakeBackend:
-    name = "fake"
-    model = "fake-1"
-
-    def __init__(self, language: str = "en", words: list[Word] | None = None) -> None:
-        self.language = language
-        hello = Word(text="Hello", start=0.2, end=0.6, probability=0.9)
-        self.words = [hello] if words is None else words
-        self.seen_rate = 0
-
-    def transcribe(self, samples: NDArray[np.float32], sample_rate: int) -> BackendOutput:
-        self.seen_rate = sample_rate
-        return BackendOutput(self.language, 0.97, self.words)
-
-
 def test_transcribe_writes_transcript_json(clips: dict[str, Path], tmp_path: Path) -> None:
-    backend = FakeBackend()
+    backend = FakeTranscriber()
     result = transcribe(tmp_path, clips["ok"], STYLE, backend)
     assert backend.seen_rate == 16_000 and result.warnings == []
     saved = load_artifact(tmp_path, "transcript.json", Transcript)
@@ -49,12 +33,12 @@ def test_transcribe_writes_transcript_json(clips: dict[str, Path], tmp_path: Pat
 
 def test_no_speech_is_a_plain_error(clips: dict[str, Path], tmp_path: Path) -> None:
     with pytest.raises(StageError, match="No speech found"):
-        transcribe(tmp_path, clips["ok"], STYLE, FakeBackend(words=[]))
+        transcribe(tmp_path, clips["ok"], STYLE, FakeTranscriber(words=[]))
     assert not (tmp_path / "transcript.json").exists()
 
 
 def test_unexpected_language_warns(clips: dict[str, Path], tmp_path: Path) -> None:
-    result = transcribe(tmp_path, clips["ok"], STYLE, FakeBackend(language="fr"))
+    result = transcribe(tmp_path, clips["ok"], STYLE, FakeTranscriber(language="fr"))
     assert len(result.warnings) == 1 and "'fr'" in result.warnings[0]
 
 

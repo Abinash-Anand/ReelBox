@@ -6,7 +6,12 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import numpy as np
 import pytest
+from numpy.typing import NDArray
+
+from reelbox.contracts import Word
+from reelbox.stages.transcribe import BackendOutput
 
 requires_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
 
@@ -39,3 +44,20 @@ def clips(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
         "short": _make_clip(root / "short.mp4", 2, audio=True),
         "not_video": not_video,
     }
+
+
+class FakeTranscriber:
+    """Stands in for Whisper: returns fixed words without loading a model."""
+
+    name = "fake"
+    model = "fake-1"
+
+    def __init__(self, language: str = "en", words: list[Word] | None = None) -> None:
+        self.language = language
+        hello = Word(text="Hello", start=0.2, end=0.6, probability=0.9)
+        self.words = [hello] if words is None else words
+        self.seen_rate = 0
+
+    def transcribe(self, samples: NDArray[np.float32], sample_rate: int) -> BackendOutput:
+        self.seen_rate = sample_rate
+        return BackendOutput(self.language, 0.97, self.words)
