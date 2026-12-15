@@ -4,7 +4,7 @@
 ReelBox is a personal short-video studio. It turns one raw talking-head recording (English or German) into a finished 1080×1920 vertical Reel: hook first, dead air trimmed, voice levelled, subject framed inside Instagram's safe zones, word-synced captions. It runs as a CLI on the user's laptop, and every step can be inspected and re-run on its own.
 
 ## Inputs and outputs
-- In: a video file (`reelbox run <file>`), the style guide `config/style.yaml`, a mood preset, optional flags (`--preview`, `--new-version`, `--from <stage>`).
+- In: a video file (`reelbox run <file>`), the style guide `config/style.yaml`, an optional mood (`--mood crisp|calm`), optional flags (`--preview`, `--new-version`, `--from <stage>`, `--refresh-llm`).
 - Out: `out/<name>_v<n>.mp4` (H.264 + AAC, 1080×1920, 30 fps) and `jobs/<job-id>/` holding `job.json` (status and messages) and one JSON file per stage.
 
 ## In scope (first version = milestones 1–5)
@@ -41,6 +41,7 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 | Style guide and moods in YAML | Changing the look never touches code | 2026-12-15 |
 | Transcription: local faster-whisper, audio passed as 16 kHz numpy samples | Word timestamps and EN/DE detection verified on test speech; GWDG Whisper can be added later as a second backend | 2026-12-15 |
 | Default max Reel length 60 s (`crisp` 45 s), in `config/style.yaml` | User accepted defaults; change any time | 2026-12-15 |
+| Moods are partial YAML files in `config/presets/` merged over `style.yaml`; a setting the style guide lacks is an error; a job remembers its mood for reruns | One place for defaults, moods list only what differs, typos can't pass silently | 2026-12-15 |
 | Caption font: Montserrat Bold (SIL Open Font License), bundled in `config/fonts/` | Open licence, readable on phones; swap in the style guide | 2026-12-15 |
 | Assume a CPU-only laptop: Whisper `small` int8 by default, model set in the style guide | Works everywhere; a GPU only makes it faster | 2026-12-15 |
 | Face detection: OpenCV YuNet (MIT, 230 KB), model committed in `config/models/` | Accurate, small, no runtime download; Haar cascades are no longer bundled with OpenCV | 2026-12-15 |

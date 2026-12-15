@@ -4,7 +4,7 @@ All paths are planned until their milestone is built. Each stage reads the previ
 
 ## Flow
 ```text
-[raw video]  + config/style.yaml + preset
+[raw video]  + config/style.yaml + optional mood config/presets/<mood>.yaml   (config.load_style merges them; Job.mood)
    |
    v  src/reelbox/stages/ingest.py :: create_job(), check_input()   (M1, built)
 [jobs/<id>/job.json]          schema: Job  (written only by cli.run_pipeline via store.save_job)
@@ -30,7 +30,7 @@ All paths are planned until their milestone is built. Each stage reads the previ
 | `Job`, `MediaInfo`, `StageRecord`, `StageError`, `Word`, `Transcript`, `Style` (+ `PacingStyle`, `CaptionStyle`, `SafeZone`, `RenderStyle`), `Segment`, `CaptionChunk`, `EditPlan`, `LLMStyle`, `StoryPick`, `CachedPick`, `CropBox`, `Framing`, `Output` | `src/reelbox/contracts.py` | `tests/test_contracts.py` |
 | `to_output`, `to_source`, `output_duration` (source <-> output time) | `src/reelbox/timeline.py` | `tests/test_timeline.py`, `tests/test_geometry.py` |
 | `crop_at`, `face_at`, `zoom_at` (crop box at a source time) | `src/reelbox/geometry.py` | `tests/test_geometry.py` |
-| `load_style` (reads `config/style.yaml`) | `src/reelbox/config.py` | `tests/test_contracts.py` |
+| `load_style`, `available_moods` (reads `config/style.yaml`, merges a mood from `config/presets/`) | `src/reelbox/config.py` | `tests/test_contracts.py` |
 | `create_job`, `check_input`, `IngestResult` | `src/reelbox/stages/ingest.py` | `tests/test_ingest.py` |
 | `probe`, `extract_audio`, `load_pcm16`, `sample_frames`, `render_reel`, `measure_loudness` (only ffmpeg/ffprobe caller) | `src/reelbox/media.py` | `tests/test_media.py` |
 | `save_job`, `load_job`, `list_jobs`, `jobs_for_hash`, `save_artifact`, `load_artifact` | `src/reelbox/store.py` | via `tests/test_ingest.py`, `tests/test_cli.py` |

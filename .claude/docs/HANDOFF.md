@@ -3,7 +3,7 @@
 Max 40 lines. Update before each milestone commit and commit it with the code.
 
 ## Current focus
-- v1 (M1–M5) is built. Waiting on the user for the real-model check (GWDG key + model name) and a real face clip. M6 (watch folder, tuning harness, more presets) is outside v1: ask before starting it.
+- v1 (M1–M5 plus the crisp/calm moods) is built; every in-scope item in `docs/SPEC.md` is done. Waiting on the user for the real-model check (GWDG key + model name) and a real face clip. M6 (watch folder, tuning harness, more presets) is outside v1: ask before starting it.
 
 ## Completed and verified
 - M1 Skeleton; M2 Transcription; M3 First complete Reel; M4 Framing (face path, lift, zooms).
@@ -13,6 +13,8 @@ Max 40 lines. Update before each milestone commit and commit it with the code.
   - `cli._story_plan`: answer cached in `jobs/<id>/llm_pick.json` (hash of model + prompt), `--refresh-llm` asks again; no key / API error / bad pick -> rule plan, job `done` with a plain warning.
   - Render plays reordered segments (one input per in-order run, joined); `to_output(..., not_before=)` keeps caption and zoom ends after their starts.
   - End to end (espeak speech, real Whisper tiny, stand-in model picking the last sentence): Reel opens with the hook, re-transcribed audio is in the planned order, all captions shown (frames checked by eye); rerun from plan reused the cached answer.
+
+- Moods (109 fast + 3 slow tests): `config/presets/crisp.yaml` (45 s, tight pauses, zooms every 4 s at 1.12) and `calm.yaml` (looser pauses, zooms every 10 s at 1.05) merged over `style.yaml` by `config.load_style(path, mood)`; unknown keys and moods are plain errors. `--mood` on `run`/`rerun`; `Job.mood` is kept for reruns and shown by `status`. Same speech clip: crisp 11.1 s, 5 cuts, 8 captions, 2 zooms; calm 12.1 s, 1 cut, 5 captions, 1 zoom.
 
 ## Next step
 1. User: paste the output of `curl -s -H "Authorization: Bearer $GWDG_API_KEY" https://chat-ai.academiccloud.de/v1/models`, then set `llm.plan_model` in `config/style.yaml` (placeholder `qwen3-235b-a22b`).
