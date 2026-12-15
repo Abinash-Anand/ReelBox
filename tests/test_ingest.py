@@ -1,0 +1,70 @@
+from pathlib import Path
+
+import pytest
+
+from reelbox.contracts import JobStatus, StageError
+from reelbox.stages.ingest import check_input, create_job
+from reelbox.store import save_job
+
+
+def test_new_recording_gets_version_one(clips: dict[str, Path], tmp_path: Path) -> None:
+    result = create_job(clips["ok"], tmp_path)
+    assert result.duplicate_of is None and not result.resumed
+    assert result.job.version == 1
+    assert result.job.id.endswith("-v1") and len(result.job.source_hash) == 64
+    assert not (tmp_path / result.job.id).exists()  # create_job writes nothing
+
+
+def test_finished_recording_is_reported_as_duplicate(clips: dict[str, Path], tmp_path: Path) -> None:
+    job = create_job(clips["ok"], tmp_path).job
+    job.status = JobStatus.DONE
+    save_job(tmp_path, job)
+    again = create_job(clips["ok"], tmp_path)
+    assert again.duplicate_of is not None and again.duplicate_of.id == job.id
+
+
+def test_unfinished_recording_is_resumed(clips: dict[str, Path], tmp_path: Path) -> None:
+    job = create_job(clips["ok"], tmp_path).job
+    job.status = JobStatus.NEEDS_ATTENTION
+    save_job(tmp_path, job)
+    again = create_job(clips["ok"], tmp_path)
+    assert again.resumed and again.job.id == job.id
+
+
+def test_new_version_makes_v2(clips: dict[str, Path], tmp_path: Path) -> None:
+    job = create_job(clips["ok"], tmp_path).job
+    job.status = JobStatus.DONE
+    save_job(tmp_path, job)
+    v2 = create_job(clips["ok"], tmp_path, new_version=True).job
+    assert v2.version == 2 and v2.id.endswith("-v2") and v2.source_hash == job.source_hash
+
+
+def test_different_recordings_get_different_jobs(clips: dict[str, Path], tmp_path: Path) -> None:
+    assert create_job(clips["ok"], tmp_path).job.id != create_job(clips["other"], tmp_path).job.id
+
+
+@pytest.mark.parametrize(
+    ("make_path", "message"),
+    [
+        (lambda c, t: t / "missing.mp4", "Can't find"),
+        (lambda c, t: t, "is a folder"),
+        (lambda c, t: (t / "notes.txt"), "doesn't look like a video"),
+    ],
+)
+def test_bad_paths_raise_plain_errors(clips, tmp_path, make_path, message) -> None:  # type: ignore[no-untyped-def]
+    (tmp_path / "notes.txt").write_text("hi")
+    with pytest.raises(StageError, match=message):
+        create_job(make_path(clips, tmp_path), tmp_path)
+
+
+def test_check_input_accepts_good_clip(clips: dict[str, Path], tmp_path: Path) -> None:
+    info = check_input(create_job(clips["ok"], tmp_path).job)
+    assert info.has_audio and info.duration_s > 5
+
+
+@pytest.mark.parametrize(("name", "message"), [("silent", "no audio"), ("short", "only")])
+def test_check_input_refuses_unusable_clips(
+    clips: dict[str, Path], tmp_path: Path, name: str, message: str
+) -> None:
+    with pytest.raises(StageError, match=message):
+        check_input(create_job(clips[name], tmp_path).job)
