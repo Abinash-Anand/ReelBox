@@ -270,7 +270,10 @@ class FramingStyle(BaseModel):
     face_target_y: float = Field(gt=0, lt=1)  # face centre height in the frame, from the top
     dead_zone: float = Field(ge=0)  # ignore face moves smaller than this share of crop width
     max_speed: float = Field(gt=0)  # max crop move per second, as a share of crop width
-    max_scale: float = Field(ge=1)  # largest zoom used to lift a low face out of the UI zone
+    max_scale: float = Field(ge=1)  # largest base zoom (lifting a low face, enlarging a small one)
+    # A face smaller than this share of the frame height is zoomed towards it (stage talks
+    # filmed from afar); 0 turns it off.
+    min_face_share: float = Field(default=0.0, ge=0, lt=1)
 
 
 class MotionStyle(BaseModel):

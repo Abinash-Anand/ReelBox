@@ -279,3 +279,25 @@ def test_crisp_micro_zooms_stay_within_their_range() -> None:
     assert all(1.08 <= z.scale <= 1.14 for z in zooms)
     by_start = {z.start: z.scale for z in zooms}
     assert by_start[5.0] == crisp.zoom_scale_max and by_start[0.0] == crisp.zoom_scale_min
+
+
+def test_a_small_face_gets_a_gentle_base_zoom(landscape: Path) -> None:
+    from reelbox.contracts import CropBox
+    from reelbox.stages.frame import size_scale
+
+    crop = CropBox(x=0, y=0, width=1080, height=1920)
+    assert size_scale([0.03 * 1920] * 9, crop, FR) == FR.max_scale  # tiny: capped
+    assert size_scale([0.05 * 1920] * 9, crop, FR) == pytest.approx(FR.min_face_share / 0.05)
+    assert size_scale([0.2 * 1920] * 9, crop, FR) == 1.0  # big enough
+    assert size_scale([], crop, FR) == 1.0
+    assert size_scale([10.0], crop, FR.model_copy(update={"min_face_share": 0.0})) == 1.0
+
+    class Small(ScriptedDetector):
+        def detect(self, frame: NDArray[np.uint8]) -> list[Face]:
+            return [f.__class__(x=f.x, y=f.y, w=f.w / 4, h=f.h / 4, score=f.score)
+                    for f in super().detect(frame)]
+
+    near = FR.model_copy(update={"min_face_px": 10})  # 32 px faces aren't passers-by here
+    result = plan_framing(media(1280, 720), landscape, PLAN, near, ZONE,
+                          Small(lambda t: (0.5, 0.35)))
+    assert result.framing.base_scale > 1.0  # 4.5% of the height -> zoomed in

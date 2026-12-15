@@ -42,6 +42,8 @@ Add an entry only after it has been run and seen to work. Format: `[area] sympto
 - [render] accent pop could reach the screen edge -> ASS `\fscx` scales the outline too -> fit (text + 2·outline)·pop in the safe width; a caption that can't keeps the highlight without the pop.
 - [test] callout bar looked cyan in a saved frame -> `media.grab_frame` returns RGB (cv2 wants BGR); libass draws `&H0000D4FF&` as yellow correctly.
 - [render] xfade needs one time base on both inputs -> each piece chain ends in `fps=<rate>` when the Reel has transitions (plain cuts keep the old graph).
+- [eval] `cut_jump_db` (momentary 400 ms before vs after each cut) read 14–17 dB on clean edits -> it measured a word's decay + pause against the next word's onset, i.e. speech itself -> replaced by `jump_level_step_db`: short-term (3 s) loudness before vs after, only at speech-to-speech jumps (moved hook, clip change); across a removed pause the step is the speaker's own.
+- [plan] talkB: last caption "to study." shown 0.55 s -> the clip ends right after it, so it can't grow forward and didn't fit merged -> `plan._borrow` moves the previous caption's last words into it while both stay >= min_duration_s.
 
 ## Tuning log
 | Date | Parameter | From -> to | Score (train / held-out) | Kept? |
@@ -49,3 +51,7 @@ Add an entry only after it has been run and seen to work. Format: `[area] sympto
 | 2026-12-15 | `llm.plan_model` | qwen3.5-397b-a17b -> deepseek-v4.1-flash-1017 | 4 espeak clips (EN, DE, hard EN 74 s, hard DE 56 s), 2–3 runs each: deepseek 10/10 valid, picks the result sentence as hook (B2 exam, 3000 EUR); qwen3.5 50–170 s and both hard-EN runs timed out, qwen3.8 3/10 timed out | Yes |
 | 2026-12-15 | baseline (harness, hackathon clip, default style) | — | hard 8/8; loudness err 0.17 LU, TP −1.47, cut jump max 14.7 / mean 7.5 dB, longest pause 393 ms, 11.4 cuts/min, 4.3 zooms/min, 42.2 s (70% of limit), words kept 68% | baseline |
 | 2026-12-15 | Phase 5 baselines (themes) | — | multi-clip stand-in `serene` + title: 13/13 hard, 37.7 s, 3 crossfades, cut jump max 6.3 dB; hackathon `crisp`: all pass, cut jump max 16.9 / mean 8.2 dB, 13 cuts/min, 41.3 s; hackathon `playful`: all pass, 32.2 s, 4 accents (spaced), 16.8 cuts/min | baseline |
+| 2026-12-15 | Phase 6 set: tune talkA (hackathon 0–30 s), held-out talkB (30–60 s), crisp | base | hard 13/13 / 12/13 (talkB caption 0.55 s) | baseline |
+| 2026-12-15 | it1: short last caption borrows words (`plan._borrow`) | — | hard 13/13 / 13/13; nothing else changed | Yes |
+| 2026-12-15 | it2: loudness metric fixed (see quirk line) | cut jump 1.0 / 14.2 dB max -> jump level step 2.1 / 3.4 dB | the 14–17 dB "jumps" were speech envelope; real level steps at jumps are 2–3.4 dB (multi serene 0.4) | metric |
+| 2026-12-15 | it3: `framing.min_face_share` | 0 -> 0.06 (base zoom ≤ `max_scale` 1.3) | stage talk face was 4.2% of the height; now 1.3× and followed: hard 13/13 / 13/13, crop speed p95 0 -> 0.31 / 0, reversals 0 -> 0.15 / 0.04 per s; frames clearly better; multi + full talk still 13/13 | Yes |

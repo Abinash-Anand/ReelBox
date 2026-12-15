@@ -123,6 +123,9 @@ def test_loudness_jumps_skip_silence() -> None:
     assert evaluate.loudness_jumps(timeline, [3.0], -50) == [pytest.approx(12.0)]
     quiet = [(t / 10, -90.0) for t in range(1, 60)]
     assert evaluate.loudness_jumps(quiet, [3.0], -50) == []
+    # short-term: compares the 3 s before with the 3 s after; near the end, the last value
+    assert evaluate.loudness_jumps(timeline, [2.0], -50, 3.0) == [pytest.approx(12.0)]
+    assert evaluate.loudness_jumps(timeline, [4.0], -50, 3.0) == [pytest.approx(0.0)]
 
 
 def test_contact_times_cover_cuts_and_stay_inside_the_reel() -> None:

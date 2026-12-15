@@ -399,3 +399,22 @@ def test_a_caption_never_spans_a_scene_put_between_its_words() -> None:
         assert end <= scene_at + 1e-6 or start >= scene_end - 1e-6, chunk
         assert chunk.end - chunk.start >= CAPTIONS.min_duration_s - 1e-6
     assert [" ".join(c.lines) for c in result.plan.captions] == ["Old town", "so quiet."]
+
+
+def test_a_short_last_caption_borrows_words_instead_of_flashing() -> None:
+    from reelbox.contracts import Segment
+    from reelbox.stages.plan import build_captions
+
+    crisp = load_style(mood="crisp")
+    # hackathon talkB: the clip ends right after "to study.", and "in deep sleep, They are
+    # open to study." is too long for one caption
+    text = "even though he or she is in deep sleep, They are open to study.".split()
+    t = make([(w, i * 0.25, i * 0.25 + 0.2) for i, w in enumerate(text)])
+    end = t.words[-1].end
+    chunks = build_captions(t.words, list(range(len(text))), [Segment(start=0, end=end)],
+                            crisp.pacing, crisp.captions)
+    shown = [b.start - a.start for a, b in zip(chunks, chunks[1:], strict=False)]
+    shown.append(end - chunks[-1].start)
+    assert min(shown) >= crisp.captions.min_duration_s - 1e-9, chunks
+    assert " ".join(chunks[-1].lines).endswith("to study.")
+    assert [i for c in chunks for i in c.word_indices] == list(range(len(text)))

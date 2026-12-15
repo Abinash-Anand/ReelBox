@@ -55,7 +55,8 @@ framing:
   face_target_y: 0.38     # face centre at 38% from the top, clear of the captions
   dead_zone: 0.05         # small head moves don't move the frame
   max_speed: 0.8          # frame follows at most 80% of its width per second
-  max_scale: 1.3          # zoom used at most to lift a low face out of the UI zone
+  max_scale: 1.3          # base zoom at most: lifts a low face out of the UI zone, enlarges a small one
+  min_face_share: 0.06    # a face under 6% of the frame height is zoomed towards it (up to max_scale)
 
 # Camera moves on top of the framing. Moods change these most.
 motion:

@@ -547,19 +547,28 @@ def sample_frames(
             raise StageError(f"Couldn't read frames from {source.name}: {stderr.strip()[-200:]}")
 
 
-_MOMENTARY = re.compile(r"\bt:\s*([0-9.]+)\s+TARGET:.*?\bM:\s*(-?[0-9.]+|-?inf)")
+_EBUR128 = re.compile(
+    r"\bt:\s*([0-9.]+)\s+TARGET:.*?\bM:\s*(-?[0-9.]+|-?inf)\s+S:\s*(-?[0-9.]+|-?inf)"
+)
+SHORT_TERM_S = 3.0  # EBU R128 short-term loudness window
 
 
-def momentary_loudness(path: Path) -> list[tuple[float, float]]:
-    """(seconds, momentary loudness in LUFS over the 400 ms before it), every 100 ms."""
+def loudness_timeline(path: Path) -> list[tuple[float, float, float]]:
+    """(seconds, momentary, short-term loudness in LUFS) every 100 ms: momentary over the
+    400 ms before that moment, short-term over the 3 s before it."""
     cmd = [_require("ffmpeg"), "-hide_banner", "-nostats", "-i", str(path),
            "-vn", "-af", "ebur128", "-f", "null", "-"]
     stderr = _run_ffmpeg(cmd, "Loudness timeline")
     points = []
-    for match in _MOMENTARY.finditer(stderr):
-        value = float(match.group(2))
-        points.append((float(match.group(1)), value if value > -200 else -200.0))
+    for match in _EBUR128.finditer(stderr):
+        m, st = (float(match.group(k)) for k in (2, 3))
+        points.append((float(match.group(1)), max(m, -200.0), max(st, -200.0)))
     return points
+
+
+def momentary_loudness(path: Path) -> list[tuple[float, float]]:
+    """(seconds, momentary loudness in LUFS over the 400 ms before it), every 100 ms."""
+    return [(t, m) for t, m, _ in loudness_timeline(path)]
 
 
 def grab_frame(path: Path, t: float, width: int, height: int) -> NDArray[np.uint8]:

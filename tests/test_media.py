@@ -58,5 +58,7 @@ def test_momentary_loudness_and_frame_grab(clips: dict[str, Path]) -> None:
     timeline = media.momentary_loudness(clips["ok"])
     assert len(timeline) >= 50 and timeline[0][0] == pytest.approx(0.1, abs=0.01)
     assert -30 < timeline[30][1] < -10  # the steady test tone
+    full = media.loudness_timeline(clips["ok"])
+    assert len(full) == len(timeline) and full[40][2] == pytest.approx(full[40][1], abs=1.0)
     frame = media.grab_frame(clips["ok"], 2.0, 64, 36)
     assert frame.shape == (36, 64, 3)

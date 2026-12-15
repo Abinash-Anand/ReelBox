@@ -7,6 +7,7 @@ go first, then the kept sentences in source order. Writes edit_plan.json.
 from __future__ import annotations
 
 import string
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from reelbox.contracts import (
@@ -134,6 +135,20 @@ def _fits(words: list[Word], idx: list[int], style: CaptionStyle) -> bool:
     return len(wrap([words[i].text for i in idx], style.max_chars)) <= style.max_lines
 
 
+def _borrow(groups: list[list[int]], g: int, words: list[Word], style: CaptionStyle,
+            shown: Callable[[int], float]) -> None:
+    """A caption still too short (at the end of a clip, say) takes the previous caption's last
+    words, while those fit and the previous caption stays long enough."""
+    while g > 0 and len(groups[g - 1]) > 1 and shown(g) < style.min_duration_s:
+        before, here = groups[g - 1], groups[g]
+        if ends_sentence(words[before[-1]]) or not _fits(words, [before[-1], *here], style):
+            return
+        groups[g - 1], groups[g] = before[:-1], [before[-1], *here]
+        if shown(g - 1) < style.min_duration_s:
+            groups[g - 1], groups[g] = before, here
+            return
+
+
 def build_captions(
     words: list[Word],
     kept: list[int],
@@ -178,6 +193,7 @@ def build_captions(
                 groups[g - 1 : g + 1] = [groups[g - 1] + groups[g]]
                 g -= 1
                 continue
+            _borrow(groups, g, words, style, shown)
         g += 1
 
     chunks = []

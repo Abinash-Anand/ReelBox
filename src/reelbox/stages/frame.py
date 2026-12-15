@@ -181,6 +181,15 @@ def lift_scale(
     return min(max(1.0, s), style.max_scale)
 
 
+def size_scale(sizes: list[float], crop: CropBox, style: FramingStyle) -> float:
+    """Zoom that makes a small face (median height) min_face_share of the frame height,
+    at most max_scale. 1.0 when the face is big enough or the setting is off."""
+    if style.min_face_share <= 0 or not sizes:
+        return 1.0
+    share = statistics.median(sizes) / crop.height
+    return min(max(1.0, style.min_face_share / share), style.max_scale)
+
+
 def _sentence_starts(chunks: list[CaptionChunk]) -> list[int]:
     starts = [0] if chunks else []
     for g in range(1, len(chunks)):
@@ -264,8 +273,10 @@ def plan_drifts(
 
 
 def detect_path(
-    source: Path, width: int, height: int, style: FramingStyle, detector: FaceDetector
+    source: Path, width: int, height: int, style: FramingStyle, detector: FaceDetector,
+    sizes: list[float] | None = None,
 ) -> tuple[list[float], list[float | None], list[float | None]]:
+    """Face centre per sampled frame (None: no face). Face heights go into `sizes`."""
     dw = min(DETECT_WIDTH, width) // 2 * 2
     dh = max(2, round(dw * height / width / 2) * 2)
     sx, sy = width / dw, height / dh
@@ -282,6 +293,8 @@ def detect_path(
             previous = (face.x, face.y)
             xs.append(face.x * sx)
             ys.append(face.y * sy)
+            if sizes is not None:
+                sizes.append(face.h * sy)
         else:
             xs.append(None)
             ys.append(None)
@@ -308,7 +321,8 @@ def plan_framing(
     framing = Framing(source_width=width, source_height=height, crop=crop, zooms=zooms)
     if detector is None:
         return FramingResult(framing)
-    times, xs, ys = detect_path(source, width, height, style, detector)
+    sizes: list[float] = []
+    times, xs, ys = detect_path(source, width, height, style, detector, sizes)
     times = [offset + t for t in times]
     found = sum(x is not None for x in xs)
     if not times or found / len(times) < style.min_face_ratio:
@@ -322,7 +336,8 @@ def plan_framing(
         "method": "face",
         "path": path,
         "face_target_y": style.face_target_y,
-        "base_scale": lift_scale(path, crop, height, style, zone),
+        "base_scale": max(lift_scale(path, crop, height, style, zone),
+                          size_scale(sizes, crop, style)),
     })
     return FramingResult(framing)
 

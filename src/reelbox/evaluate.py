@@ -48,8 +48,8 @@ EVALS_DIR = "evals"
 DIRECTION: dict[str, str | None] = {
     "loudness_error_lu": "lower",
     "true_peak_db": "lower",
-    "cut_jump_db_max": "lower",
-    "cut_jump_db_mean": "lower",
+    "jump_level_step_db_max": "lower",
+    "jump_level_step_db_mean": "lower",
     "longest_pause_ms": "lower",
     "crop_speed_p95": "lower",
     "crop_reversals_per_s": "lower",
@@ -152,20 +152,23 @@ def _kept_words(plan_: EditPlan, transcript: Transcript, segments: list[Segment]
 
 
 def loudness_jumps(
-    timeline: list[tuple[float, float]], cuts: list[float], silence_lufs: float
+    timeline: list[tuple[float, float]], cuts: list[float], silence_lufs: float,
+    window_s: float = 0.4,
 ) -> list[float]:
-    """Momentary loudness change across each cut: the 400 ms ending at it vs the 400 ms after."""
+    """Loudness step across each cut: the `window_s` ending at it vs the `window_s` after it
+    (the timeline's values are loudness over the window before each moment)."""
     if not timeline:
         return []
     times = np.array([t for t, _ in timeline])
     values = np.array([v for _, v in timeline])
+    last = float(times[-1])
 
     def at(t: float) -> float:
         return float(values[int(np.abs(times - t).argmin())])
 
     jumps = []
     for cut in cuts:
-        before, after = at(cut), at(cut + 0.4)
+        before, after = at(cut), at(min(cut + window_s, last))
         if before > silence_lufs and after > silence_lufs:
             jumps.append(abs(after - before))
     return jumps
@@ -297,10 +300,17 @@ def evaluate(job: Job, job_dir: Path, style: Style, label: str) -> EvalReport:
         skipped.append("hook_first: rule plan, no hook picked")
 
     cuts = cut_times(segments, shift)
-    jumps = loudness_jumps(media.momentary_loudness(reel), cuts, ev.silence_lufs)
-    if jumps:
-        metrics["cut_jump_db_max"] = round(max(jumps), 2)
-        metrics["cut_jump_db_mean"] = round(sum(jumps) / len(jumps), 2)
+    # Speech level on each side of a jump (a moved hook, another clip, a scene): short-term
+    # loudness of the 3 s before vs the 3 s after. Only jumps: across a removed pause the
+    # step is the speaker's own, and 400 ms windows mostly measure a word's decay vs the
+    # next onset.
+    short_term = [(t, st) for t, _, st in media.loudness_timeline(reel)]
+    jump_times = [cuts[n - 1] for n in piece_starts(segments, bounds)[1:]
+                  if segments[n - 1].kind == segments[n].kind == "speech"]  # scenery: silent
+    steps = loudness_jumps(short_term, jump_times, ev.silence_lufs, media.SHORT_TERM_S)
+    if steps:
+        metrics["jump_level_step_db_max"] = round(max(steps), 2)
+        metrics["jump_level_step_db_mean"] = round(sum(steps) / len(steps), 2)
     length = output_duration(segments, shift)
     hard["length_matches_plan"] = abs(info.duration_s - length) <= 0.1
     metrics["length_s"] = round(length, 2)
