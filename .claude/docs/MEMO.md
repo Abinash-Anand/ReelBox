@@ -22,6 +22,9 @@ Add an entry only after it has been run and seen to work. Format: `[area] sympto
 - [tests] ffmpeg overlay of a still photo with `shortest=1` gives a 1-frame video -> add `-loop 1` before the photo input.
 - [frame] YuNet misses faces under ~25 px at detection width 640 (e.g. OpenCV's messi5.jpg) -> fine for talking heads; slow test uses lena.jpg (fetched at test time, not committed).
 - [commit] a commit went in with mypy errors because the command chain didn't gate on mypy -> always `ruff ... && mypy src && pytest ... && git commit`.
+- [render] hook-first plan played in source order -> `select` keeps frames in source order -> one `-t ... -i source` per in-order run, joined with `concat`; audio `asplit`+`atrim`+`concat` already handles any order.
+- [timeline] last caption before a moved hook vanished -> `snap_segments` put its end inside the hook segment, so it mapped before its start -> `to_output(..., not_before=start)` maps a time just past a segment to that segment's end.
+- [env] Whisper download got HTTP 429 from huggingface.co -> anonymous rate limit -> `HF_HUB_OFFLINE=1` uses the cached model (only `tiny` is cached in this container).
 
 ## Tuning log
 | Date | Parameter | From -> to | Score (train / held-out) | Kept? |

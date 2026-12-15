@@ -44,8 +44,9 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 | Caption font: Montserrat Bold (SIL Open Font License), bundled in `config/fonts/` | Open licence, readable on phones; swap in the style guide | 2026-12-15 |
 | Assume a CPU-only laptop: Whisper `small` int8 by default, model set in the style guide | Works everywhere; a GPU only makes it faster | 2026-12-15 |
 | Face detection: OpenCV YuNet (MIT, 230 KB), model committed in `config/models/` | Accurate, small, no runtime download; Haar cascades are no longer bundled with OpenCV | 2026-12-15 |
+| The LLM picks sentence numbers only (hook, then kept sentences in source order); the answer is cached per prompt and model | It can't rewrite or invent speech, and cuts stay between words | 2026-12-15 |
 | Speech test clips generated with espeak-ng (EN and DE) | No real recordings in the repo; real-voice checks happen on the laptop | 2026-12-15 |
 
 ## Open questions
-- Which GWDG models to use for edit planning and light text tasks (pending the user's `/v1/models` list); until then M5 is built against a fake LLM.
+- Which GWDG models to use for edit planning and light text tasks (pending the user's `/v1/models` list); M5 is built and tested against a fake LLM; `llm.plan_model` in `config/style.yaml` is a placeholder until then.
 - A 10–15 s clip of the user talking, for the M4 face-framing test.
