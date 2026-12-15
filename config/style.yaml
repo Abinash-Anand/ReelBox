@@ -7,6 +7,8 @@ transcription:
   compute_type: int8    # int8 is fast on CPU; float16 on a GPU
   languages: [en, de]   # languages you record in; others get a warning
   beam_size: 5
+  echo_max_probability: 0.5   # a low-confidence word repeating the previous word's end ("textbook. book.")
+  echo_max_gap_ms: 50         # ...and touching it, is merged into that word
 
 pacing:
   max_pause_ms: 350       # gaps between words longer than this are shortened to it
@@ -59,7 +61,7 @@ framing:
 llm:
   enabled: true
   base_url: https://chat-ai.academiccloud.de/v1
-  plan_model: qwen3.5-397b-a17b   # from the SAIA model list (2026-12-15); to be confirmed by a real comparison
+  plan_model: deepseek-v4.1-flash-1017   # best of 4 SAIA models on EN+DE clips (2026-12-15, see MEMO)
   api_key_env: GWDG_API_KEY     # the key itself never goes in this file
   temperature: 0.2
   timeout_s: 90

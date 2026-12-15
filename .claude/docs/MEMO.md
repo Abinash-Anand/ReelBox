@@ -25,7 +25,10 @@ Add an entry only after it has been run and seen to work. Format: `[area] sympto
 - [render] hook-first plan played in source order -> `select` keeps frames in source order -> one `-t ... -i source` per in-order run, joined with `concat`; audio `asplit`+`atrim`+`concat` already handles any order.
 - [timeline] last caption before a moved hook vanished -> `snap_segments` put its end inside the hook segment, so it mapped before its start -> `to_output(..., not_before=start)` maps a time just past a segment to that segment's end.
 - [env] Whisper download got HTTP 429 from huggingface.co -> anonymous rate limit -> `HF_HUB_OFFLINE=1` uses the cached model (only `tiny` is cached in this container).
+- [llm] SAIA `qwen3.5-397b-a17b` / `qwen3.8-27b` took 35–180 s per hook pick and timed out (90 s, 2 tries) on a 25-sentence prompt -> big models slow or loaded on SAIA -> `llm.plan_model: deepseek-v4.1-flash-1017` (4–19 s, bare JSON). `gemma-4-31b-it` is fastest (1.5–8 s) but adds text around the JSON (extract_json copes) and chose weaker hooks.
+- [transcribe] Reel said "No text." for "No textbook." -> Whisper `small` ended `textbook.` early and added a touching low-confidence echo `book.` (p 0.24) holding the real audio; the LLM left the echo out -> `transcribe.merge_echoes` joins a word that repeats the previous word's end (touching, p <= 0.5; `transcription.echo_*` in style.yaml).
 
 ## Tuning log
 | Date | Parameter | From -> to | Score (train / held-out) | Kept? |
 | :--- | :--- | :--- | :--- | :--- |
+| 2026-12-15 | `llm.plan_model` | qwen3.5-397b-a17b -> deepseek-v4.1-flash-1017 | 4 espeak clips (EN, DE, hard EN 74 s, hard DE 56 s), 2–3 runs each: deepseek 10/10 valid, picks the result sentence as hook (B2 exam, 3000 EUR); qwen3.5 50–170 s and both hard-EN runs timed out, qwen3.8 3/10 timed out | Yes |

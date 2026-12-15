@@ -3,7 +3,7 @@
 Max 40 lines. Update before each milestone commit and commit it with the code.
 
 ## Current focus
-- v1 (M1–M5 plus the crisp/calm moods) is built; every in-scope item in `docs/SPEC.md` is done. Waiting on the user for the real-model check (GWDG key + model name) and a real face clip. M6 (watch folder, tuning harness, more presets) is outside v1: ask before starting it.
+- v1 (M1–M5 plus the crisp/calm moods) is built; every in-scope item in `docs/SPEC.md` is done, and the real-model hook check is done. Waiting on the user for a real recording (face + voice). M6 (watch folder, tuning harness, more presets) is outside v1: ask before starting it.
 
 ## Completed and verified
 - M1 Skeleton; M2 Transcription; M3 First complete Reel; M4 Framing (face path, lift, zooms).
@@ -15,15 +15,14 @@ Max 40 lines. Update before each milestone commit and commit it with the code.
   - End to end (espeak speech, real Whisper tiny, stand-in model picking the last sentence): Reel opens with the hook, re-transcribed audio is in the planned order, all captions shown (frames checked by eye); rerun from plan reused the cached answer.
 
 - Moods (109 fast + 3 slow tests): `config/presets/crisp.yaml` (45 s, tight pauses, zooms every 4 s at 1.12) and `calm.yaml` (looser pauses, zooms every 10 s at 1.05) merged over `style.yaml` by `config.load_style(path, mood)`; unknown keys and moods are plain errors. `--mood` on `run`/`rerun`; `Job.mood` is kept for reruns and shown by `status`. Same speech clip: crisp 11.1 s, 5 cuts, 8 captions, 2 zooms; calm 12.1 s, 1 cut, 5 captions, 1 zoom.
+- Real-model check (2026-12-15): 4 SAIA models on 4 espeak clips (EN, DE, hard EN 74 s, hard DE 56 s), Whisper `small`. Kept `deepseek-v4.1-flash-1017` (valid JSON 10/10, 4–19 s, picks the result sentence as hook); Qwen models were slow or timed out (MEMO). End to end with the real key: hard EN -> 48.1 s Reel that opens with "After three months... I passed the B2 exam", tangents and outro cut, captions in sync (frames checked); hard DE -> 36 s preview opening with "weniger Planen hat mich produktiver gemacht".
+- Whisper echo fix (116 fast + 3 slow tests): `transcribe.merge_echoes` joins a low-confidence word that repeats the end of the touching word before it ("textbook." + "book.") into that word. Hard EN rerun: the Reel now says "No textbook." in full.
 
 ## Next step
-1. Needs `GWDG_API_KEY` as an environment variable in the "reelbox" environment (user adds it; a new session picks it up). `chat-ai.academiccloud.de` is already allowed (401 without a key).
-2. Compare candidates on the EN + DE espeak clips with the real prompt (valid JSON, sensible hook, answer time): `qwen3.5-397b-a17b` (set now), `deepseek-v4.1-flash-1017`, `gemma-4-31b-it`, `qwen3.8-27b`. Keep the best in `llm.plan_model`, log it in MEMO.
-3. `reelbox run <real clip>`; check the hook choice and `llm_pick.json`. Tune `plan.STORY_SYSTEM` only if picks are poor (offline, over several clips).
-4. With the user's 10–15 s face clip (kept out of git): add a slow test that reads its path from an env var, replacing the synthetic face check.
+1. With the user's real recording: `reelbox run <clip>`; check the hook and `llm_pick.json`. Tune `plan.STORY_SYSTEM` only if picks are poor (offline, over several clips).
+2. With the user's 10–15 s face clip (kept out of git): add a slow test that reads its path from an env var, replacing the synthetic face check.
 
 ## Open questions
-- SAIA models (user's list, 2026-12-15): deepseek-v4-flash-0731, deepseek-v4.1-flash-1017, eurollm-22b-instruct-2512, gemma-4-31b-it, glm-5.3, glm-5.3-flash, meta-llama-3.1-8b-instruct, mistral-large-4-1t-a52b (high load), qwen3-30b-a3b-instruct-2507, qwen3-coder-next, qwen3-omni-30b-a3b-instruct, qwen3.5-397b-a17b, qwen3.6-35b-a3b, qwen3.8-27b. Final plan model pending the comparison in step 2.
 - A 10–15 s face clip from the user to replace the synthetic face test.
 - Default branch is still `claude/optimistic-bell-wuzs0p`; user to rename it to `main` on GitHub.
 - Start M6 (watch folder, tuning harness, presets)? It is outside v1 in `docs/SPEC.md`.

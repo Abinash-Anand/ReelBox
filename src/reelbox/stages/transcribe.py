@@ -50,6 +50,43 @@ def clean_words(raw: list[tuple[str, float, float, float]]) -> list[Word]:
     return words
 
 
+def _letters(text: str) -> str:
+    return "".join(ch for ch in text.lower() if ch.isalnum())
+
+
+def _trailing_punctuation(text: str) -> str:
+    return text[len(text.rstrip(".,!?;:…")):]
+
+
+def merge_echoes(words: list[Word], style: TranscriptionStyle) -> list[Word]:
+    """Merge Whisper echoes into the word they repeat.
+
+    Whisper sometimes ends a word early and adds its tail again as a separate,
+    low-confidence word ("textbook." 54.54-54.92 then "book." 54.92-55.20). Cutting
+    the echo would cut the real word short, so it joins the word before it. A whole
+    word said twice ("fine fine") is real speech and stays.
+    """
+    out: list[Word] = []
+    for word in words:
+        prev = out[-1] if out else None
+        tail, whole = _letters(word.text), _letters(prev.text) if prev else ""
+        if (
+            prev is not None
+            and len(tail) >= 2
+            and len(whole) > len(tail)
+            and whole.endswith(tail)
+            and word.probability <= style.echo_max_probability
+            and word.start - prev.end <= style.echo_max_gap_ms / 1000
+        ):
+            text = prev.text
+            if not _trailing_punctuation(text):
+                text += _trailing_punctuation(word.text)
+            out[-1] = prev.model_copy(update={"text": text, "end": max(prev.end, word.end)})
+            continue
+        out.append(word)
+    return out
+
+
 def transcribe(
     job_dir: Path, source: Path, style: TranscriptionStyle, backend: Transcriber
 ) -> TranscribeResult:
@@ -67,7 +104,7 @@ def transcribe(
         duration_s=len(samples) / rate,
         backend=backend.name,
         model=backend.model,
-        words=out.words,
+        words=merge_echoes(out.words, style),
     )
     warnings = []
     if transcript.language not in style.languages:
