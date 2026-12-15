@@ -59,3 +59,6 @@ or the frames improve on both the tuning and held-out clips; otherwise revert. O
 - [ ] Stuttgart winter batch, `serene`: waiting for the clips (D5). Stand-in (talk parts + generated scenery) 13/13 with title and crossfades.
 - [x] `calm` and `playful` on stand-ins (multi-clip calm 12/12; full talk playful 13/13, 14.6 cuts/min, accents spaced). To repeat on the user's own clips when they come.
 - [x] Results and final settings recorded in MEMO and SPEC.
+
+## Parked
+- Music (pick, duck under the voice, cut on the beat): the user adds the song in Instagram (SPEC decision, 2026-12-15).
