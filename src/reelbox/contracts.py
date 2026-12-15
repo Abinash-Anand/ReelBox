@@ -75,6 +75,7 @@ class Job(BaseModel):
     message: str = ""
     warnings: list[str] = Field(default_factory=list)
     output: Output | None = None
+    mood: str | None = None  # preset from config/presets/; None = the plain style guide
 
 
 class Word(BaseModel):
@@ -206,7 +207,7 @@ class LLMStyle(BaseModel):
 
 
 class Style(BaseModel):
-    """The style guide, loaded from config/style.yaml."""
+    """The style guide, loaded from config/style.yaml, with a mood's overrides merged in."""
 
     transcription: TranscriptionStyle
     pacing: PacingStyle
@@ -215,6 +216,7 @@ class Style(BaseModel):
     render: RenderStyle
     framing: FramingStyle
     llm: LLMStyle
+    mood: str | None = None  # set by the loader
     base_dir: str = ""  # set by the loader: folder of the style file, for relative paths
 
 

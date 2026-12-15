@@ -1,5 +1,5 @@
 # ReelBox style guide. Every look and pacing number lives here, not in code.
-# Moods in config/presets/ override parts of this file (from M3).
+# Moods in presets/ (crisp, calm) override parts of this file: reelbox --mood crisp run ...
 
 transcription:
   model: small          # faster-whisper size: tiny, base, small, medium, large-v3

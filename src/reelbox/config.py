@@ -1,8 +1,9 @@
-"""Loads the style guide (config/style.yaml)."""
+"""Loads the style guide (config/style.yaml) and merges a mood from config/presets/."""
 
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import yaml
 from pydantic import ValidationError
@@ -13,18 +14,58 @@ from reelbox.contracts import StageError, Style
 DEFAULT_STYLE_PATH = Path(__file__).resolve().parents[2] / "config" / "style.yaml"
 
 
-def load_style(path: Path | None = None) -> Style:
+PRESETS_DIR = "presets"  # next to the style guide
+
+
+def available_moods(style_path: Path | None = None) -> list[str]:
+    folder = (style_path or DEFAULT_STYLE_PATH).resolve().parent / PRESETS_DIR
+    return sorted(p.stem for p in folder.glob("*.yaml")) if folder.is_dir() else []
+
+
+def _merge(base: dict[str, Any], over: dict[str, Any], mood: str, where: str = "") -> None:
+    """Put `over`'s values into `base`. A key the style guide doesn't have is an error."""
+    for key, value in over.items():
+        name = f"{where}{key}"
+        if key not in base:
+            raise StageError(
+                f"Mood '{mood}' sets '{name}', which the style guide doesn't have.",
+                f"Fix the spelling in {PRESETS_DIR}/{mood}.yaml.",
+            )
+        if isinstance(value, dict) and isinstance(base[key], dict):
+            _merge(base[key], value, mood, f"{name}.")
+        else:
+            base[key] = value
+
+
+def _read_yaml(path: Path) -> dict[str, Any]:
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as err:
+        raise StageError(f"{path.name} is not valid YAML: {err}", "Fix the file.") from err
+    if not isinstance(data, dict):
+        raise StageError(f"{path.name} should hold settings (key: value).", "Fix the file.")
+    return data
+
+
+def load_style(path: Path | None = None, mood: str | None = None) -> Style:
     target = path or DEFAULT_STYLE_PATH
     if not target.is_file():
         raise StageError(
             f"Style guide not found at {target}.", "Pass --style <file> or restore it."
         )
+    data = _read_yaml(target)
+    if mood:
+        preset = target.resolve().parent / PRESETS_DIR / f"{mood}.yaml"
+        if not preset.is_file():
+            moods = ", ".join(available_moods(target)) or "none"
+            raise StageError(f"There is no mood called '{mood}'.", f"Moods you have: {moods}.")
+        _merge(data, _read_yaml(preset), mood)
     try:
-        data = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
-        style = Style.model_validate(data)
-    except (yaml.YAMLError, ValidationError) as err:
+        style = Style.model_validate({**data, "mood": mood or None})
+    except ValidationError as err:
+        source = f"{target.name} with mood '{mood}'" if mood else target.name
         raise StageError(
-            f"The style guide {target.name} has a problem: {err}", "Fix the file."
+            f"The style guide {source} has a problem: {err}", "Fix the file."
         ) from err
     style.base_dir = str(target.resolve().parent)
     font = Path(style.base_dir) / style.captions.font_file

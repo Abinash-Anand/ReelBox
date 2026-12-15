@@ -1,0 +1,16 @@
+# Mood "calm": slower, room to breathe. Only what's listed here overrides ../style.yaml.
+pacing:
+  max_pause_ms: 550
+  sentence_pause_ms: 850
+  lead_in_ms: 160
+  tail_ms: 600
+  max_length_s: 60
+
+captions:
+  max_duration_s: 3.2
+
+framing:
+  zoom_scale: 1.05
+  zoom_every_s: 10
+  zoom_hold_s: 3.0
+  zoom_ramp_s: 0.6

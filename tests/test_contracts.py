@@ -1,9 +1,10 @@
+import shutil
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
-from reelbox.config import load_style
+from reelbox.config import available_moods, load_style
 from reelbox.contracts import (
     CaptionChunk,
     EditPlan,
@@ -112,3 +113,32 @@ def test_story_pick_needs_a_hook() -> None:
     assert pick.hook == [3]
     with pytest.raises(ValidationError):
         StoryPick.model_validate({"hook": [], "keep": [0]})
+
+
+def test_moods_override_only_what_they_list() -> None:
+    base, crisp, calm = load_style(), load_style(mood="crisp"), load_style(mood="calm")
+    assert available_moods() == ["calm", "crisp"]
+    assert (base.mood, crisp.mood, calm.mood) == (None, "crisp", "calm")
+    assert crisp.pacing.max_length_s == 45 and base.pacing.max_length_s == 60
+    assert crisp.pacing.max_pause_ms < base.pacing.max_pause_ms < calm.pacing.max_pause_ms
+    assert crisp.framing.zoom_every_s < base.framing.zoom_every_s < calm.framing.zoom_every_s
+    assert crisp.captions.min_duration_s >= 0.7 and calm.captions.min_duration_s >= 0.7
+    assert crisp.safe_zone == base.safe_zone  # not in the preset: unchanged
+    assert crisp.pacing.fillers == base.pacing.fillers
+
+
+def test_unknown_mood_lists_the_ones_there_are() -> None:
+    with pytest.raises(StageError) as err:
+        load_style(mood="loud")
+    assert "loud" in err.value.message and "calm, crisp" in err.value.hint
+
+
+def test_misspelled_mood_setting_is_reported(tmp_path: Path) -> None:
+    config = tmp_path / "config"
+    shutil.copytree("config", config)
+    (config / "presets" / "crisp.yaml").write_text("pacing:\n  max_pase_ms: 100\n")
+    with pytest.raises(StageError, match="pacing.max_pase_ms"):
+        load_style(config / "style.yaml", mood="crisp")
+    (config / "presets" / "crisp.yaml").write_text("pacing:\n  max_pause_ms: -5\n")
+    with pytest.raises(StageError, match="with mood 'crisp'"):
+        load_style(config / "style.yaml", mood="crisp")

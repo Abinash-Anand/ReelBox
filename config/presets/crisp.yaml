@@ -1,0 +1,17 @@
+# Mood "crisp": fast, punchy Reels. Only what's listed here overrides ../style.yaml.
+pacing:
+  max_pause_ms: 250
+  sentence_pause_ms: 380
+  lead_in_ms: 80
+  tail_ms: 250
+  max_length_s: 45
+
+captions:
+  max_chars: 16
+  max_duration_s: 2.0
+
+framing:
+  zoom_scale: 1.12
+  zoom_every_s: 4
+  zoom_hold_s: 1.5
+  zoom_ramp_s: 0.2
