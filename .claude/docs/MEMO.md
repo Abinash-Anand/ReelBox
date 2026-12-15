@@ -36,9 +36,16 @@ Add an entry only after it has been run and seen to work. Format: `[area] sympto
 - [render] silent clip Reel failed ("aac Qavg: nan") -> two-pass loudnorm fed the stats of digital silence (-70 LUFS gate, -inf peak) outputs NaN -> skip levelling when every cut is silent or the measured I is at the absolute gate (`media.is_silent`); the loudness check is skipped with a warning.
 - [plan] multi-clip: a 0.4 s "speech" flash of the next clip -> Whisper's last word of a clip cut mid-word ran past the clip end, so the split-off padding overlapped a word -> a word belongs to the piece holding its midpoint (`plan._has_word`).
 - [render] multi-clip refactor (pieces per clip, cut audio per clip with 48 kHz resample) re-rendered the hackathon Reel with every metric the same except TP -1.47 -> -1.43 (still under -1).
+- [frame] `plan_drifts` hung and was OOM-killed -> float rounding left a ~1e-16 s step to the drift's turning point, so the loop never advanced -> a step under 1e-6 s counts as a whole leg.
+- [plan] serene multi-clip: "are different zones here so" stayed up over 12 s of scenery -> captions are built before `with_scenes` inserts scenes, and the last word's end spilled past its clip, so the end clamp found no segment -> `_split_at_jumps` splits captions at jumps; clamp by the word's midpoint. Eval check `captions_within_a_shot`.
+- [render] two captions on screen in a crossfade -> the two sides overlap in output time -> the outgoing caption ends where the next starts (`layout_captions`); eval check `captions_one_at_a_time`.
+- [render] accent pop could reach the screen edge -> ASS `\fscx` scales the outline too -> fit (text + 2·outline)·pop in the safe width; a caption that can't keeps the highlight without the pop.
+- [test] callout bar looked cyan in a saved frame -> `media.grab_frame` returns RGB (cv2 wants BGR); libass draws `&H0000D4FF&` as yellow correctly.
+- [render] xfade needs one time base on both inputs -> each piece chain ends in `fps=<rate>` when the Reel has transitions (plain cuts keep the old graph).
 
 ## Tuning log
 | Date | Parameter | From -> to | Score (train / held-out) | Kept? |
 | :--- | :--- | :--- | :--- | :--- |
 | 2026-12-15 | `llm.plan_model` | qwen3.5-397b-a17b -> deepseek-v4.1-flash-1017 | 4 espeak clips (EN, DE, hard EN 74 s, hard DE 56 s), 2–3 runs each: deepseek 10/10 valid, picks the result sentence as hook (B2 exam, 3000 EUR); qwen3.5 50–170 s and both hard-EN runs timed out, qwen3.8 3/10 timed out | Yes |
 | 2026-12-15 | baseline (harness, hackathon clip, default style) | — | hard 8/8; loudness err 0.17 LU, TP −1.47, cut jump max 14.7 / mean 7.5 dB, longest pause 393 ms, 11.4 cuts/min, 4.3 zooms/min, 42.2 s (70% of limit), words kept 68% | baseline |
+| 2026-12-15 | Phase 5 baselines (themes) | — | multi-clip stand-in `serene` + title: 13/13 hard, 37.7 s, 3 crossfades, cut jump max 6.3 dB; hackathon `crisp`: all pass, cut jump max 16.9 / mean 8.2 dB, 13 cuts/min, 41.3 s; hackathon `playful`: all pass, 32.2 s, 4 accents (spaced), 16.8 cuts/min | baseline |

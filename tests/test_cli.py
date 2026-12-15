@@ -7,7 +7,7 @@ import pytest
 from conftest import FakeTranscriber
 from reelbox import cli, evaluate
 from reelbox.cli import main
-from reelbox.contracts import EditPlan, EvalReport, JobStatus, Word
+from reelbox.contracts import EditPlan, EvalReport, JobFraming, JobStatus, Word
 from reelbox.llm import LLMError
 from reelbox.store import list_jobs, load_job
 
@@ -554,3 +554,31 @@ def test_watch_makes_one_reel_from_a_subfolder_and_moves_it_to_done(
         str((inbox / "done" / "winter-walk" / name).resolve())
         for name in ["1-start.mp4", "2-trees.mp4"]]
     assert _run(tmp_path, "rerun", job.id, "--from", "render") == 0  # clips still found
+
+
+def test_serene_reel_has_crossfades_drift_and_a_title_and_passes_eval(
+    clips: dict[str, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run(tmp_path, "--mood", "serene", "run", str(clips["ok"]), str(clips["other"]),
+                str(clips["silent"]), "--title", "  A  winter walk ") == 0
+    [job] = list_jobs(tmp_path / "jobs")
+    assert job.mood == "serene" and job.title == "A winter walk"
+    plan = _plan(tmp_path, job.id)
+    assert plan.transitions and all(t.kind == "crossfade" for t in plan.transitions)
+    assert job.output is not None
+    planned = sum(s.duration for s in plan.segments)
+    assert job.output.duration_s < planned - 0.3  # the crossfades overlap
+    framing = JobFraming.model_validate_json(
+        (tmp_path / "jobs" / job.id / "framing.json").read_text(encoding="utf-8"))
+    assert all(c.drifts for c in framing.clips if c.method == "center")
+    ass = (tmp_path / "jobs" / job.id / "captions.ass").read_text(encoding="utf-8")
+    assert "A winter walk" in ass and "\\fad(" in ass
+    capsys.readouterr()
+    assert _run(tmp_path, "eval", job.id, "--label", "serene", "--no-sheet") == 0
+    report = EvalReport.model_validate_json(
+        (tmp_path / "jobs" / job.id / "evals" / "serene.json").read_text())
+    assert all(report.hard.values()), report.hard
+    assert report.hard["length_matches_plan"] and report.hard["graphics_in_safe_zone"]
+    # a rerun can drop the title
+    assert _run(tmp_path, "rerun", job.id, "--from", "render", "--title", "") == 0
+    assert load_job(tmp_path / "jobs", job.id).title is None

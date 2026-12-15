@@ -15,12 +15,14 @@ from PIL import ImageFont
 
 from reelbox import media
 from reelbox.contracts import (
+    Accent,
     CaptionChunk,
     CaptionStyle,
     CropBox,
     EditPlan,
     EncodeStyle,
     Framing,
+    GraphicsStyle,
     JobFraming,
     MediaInfo,
     Output,
@@ -39,6 +41,8 @@ from reelbox.timeline import (
     clip_at,
     clip_bounds,
     output_duration,
+    overlaps,
+    piece_starts,
     to_output,
     to_source,
 )
@@ -65,6 +69,16 @@ class CaptionLayout:
     lines: list[str]
     font_size: int
     box: Box  # on the 1080x1920 canvas, outline included
+    chunk: int = 0  # index into EditPlan.captions
+    pop: float = 1.0  # largest scale an accent pop gives it (grows from the bottom centre)
+
+
+@dataclass
+class TitleLayout:
+    lines: list[str]
+    font_size: int
+    box: Box  # on the canvas, outline included
+    end: float  # output seconds; it starts at 0
 
 
 @dataclass
@@ -115,34 +129,39 @@ def snap_segments(
 
 def pieces_of(segments: list[Segment], bounds: Bounds) -> list[tuple[int, list[Segment]]]:
     """Group output-ordered segments into (clip, segments) runs that play forward in one clip."""
-    runs: list[tuple[int, list[Segment]]] = []
-    for seg in segments:
-        k = clip_at(bounds, seg.start)
-        if runs and runs[-1][0] == k and seg.start >= runs[-1][1][-1].end - 1e-6:
-            runs[-1][1].append(seg)
-        else:
-            runs.append((k, [seg]))
-    return runs
+    starts = piece_starts(segments, bounds)
+    ends = starts[1:] + [len(segments)]
+    return [(clip_at(bounds, segments[a].start), list(segments[a:b]))
+            for a, b in zip(starts, ends, strict=True)]
 
 
 def layout_captions(
-    chunks: list[CaptionChunk], segments: list[Segment], style: Style
+    chunks: list[CaptionChunk],
+    segments: list[Segment],
+    style: Style,
+    shift: list[float] | None = None,
+    popped: set[int] | frozenset[int] = frozenset(),
 ) -> tuple[list[CaptionLayout], list[str]]:
+    """Captions on the canvas, in output time (`shift`: crossfade overlaps). Chunks in
+    `popped` get an accent pop, so they must fit at accent_pop times their size."""
     cap: CaptionStyle = style.captions
     zone = safe_box(style.safe_zone)
     font = font_path(style)
     pad = cap.outline_px + cap.shadow_px
-    max_width = (zone.right - zone.left) - 2 * pad
     center_x = (zone.left + zone.right) / 2
     layouts: list[CaptionLayout] = []
     warnings: list[str] = []
-    for chunk in chunks:
-        size = cap.font_size
-        widest = max(text_width(font, size, line) for line in chunk.lines)
-        if widest > max_width:
-            size = max(cap.min_font_size, int(size * max_width / widest))
+    for g, chunk in enumerate(chunks):
+        for pop in dict.fromkeys([style.graphics.accent_pop if g in popped else 1.0, 1.0]):
+            room = (zone.right - zone.left) / pop - 2 * pad  # the pop scales the outline too
+            size = cap.font_size
             widest = max(text_width(font, size, line) for line in chunk.lines)
-        if widest > max_width:
+            if widest > room:
+                size = max(cap.min_font_size, int(size * room / widest))
+                widest = max(text_width(font, size, line) for line in chunk.lines)
+            if widest <= room:
+                break  # too wide to pop even at the smallest size: no pop
+        if widest > room:
             warnings.append(
                 f"Caption '{' '.join(chunk.lines)}' is too wide even at {size}px; "
                 "it may touch the screen edge."
@@ -156,17 +175,74 @@ def layout_captions(
             right=center_x + widest / 2 + pad,
             bottom=bottom + pad,
         )
-        start = to_output(segments, chunk.start)
+        start = to_output(segments, chunk.start, overlaps=shift)
         layouts.append(
             CaptionLayout(
                 start=start,
-                end=to_output(segments, chunk.end, not_before=start),
+                end=to_output(segments, chunk.end, not_before=start, overlaps=shift),
                 lines=chunk.lines,
                 font_size=size,
                 box=box,
+                chunk=g,
+                pop=pop,
             )
         )
+    by_start = sorted(layouts, key=lambda lay: lay.start)
+    for a, b in zip(by_start, by_start[1:], strict=False):
+        if a.end > b.start:  # in a crossfade the two sides overlap: one caption at a time
+            a.end = max(a.start, b.start)
     return layouts, warnings
+
+
+def _wrap_title(text: str, max_chars: int) -> list[str]:
+    """At most two lines; a second line takes the rest."""
+    words = text.split()
+    first: list[str] = []
+    while words and len(" ".join([*first, words[0]])) <= max_chars:
+        first.append(words.pop(0))
+    if not first and words:
+        first.append(words.pop(0))
+    return [" ".join(first)] + ([" ".join(words)] if words else [])
+
+
+def layout_title(text: str, style: Style) -> TitleLayout | None:
+    """The title card: centred at the top of the safe zone, shrunk to fit its width."""
+    text = " ".join(text.split())
+    if not text:
+        return None
+    gfx, cap = style.graphics, style.captions
+    zone = safe_box(style.safe_zone)
+    font = font_path(style)
+    pad = cap.outline_px + cap.shadow_px
+    max_width = (zone.right - zone.left) - 2 * pad
+    lines = _wrap_title(_ass_text(text), gfx.title_max_chars)
+    size = gfx.title_font_size
+    widest = max(text_width(font, size, line) for line in lines)
+    if widest > max_width:
+        size = max(gfx.title_min_font_size, int(size * max_width / widest))
+        widest = max(text_width(font, size, line) for line in lines)
+    ascent, descent = _font(str(font), size).getmetrics()
+    height = (ascent + descent) * (1 + (len(lines) - 1) * cap.line_spacing)
+    top = zone.top + gfx.title_margin_px
+    center_x = (zone.left + zone.right) / 2
+    box = Box(left=center_x - widest / 2 - pad, top=top,
+              right=center_x + widest / 2 + pad, bottom=top + height + 2 * pad)
+    end = (gfx.title_in_ms + gfx.title_hold_ms + gfx.title_out_ms) / 1000
+    return TitleLayout(lines=lines, font_size=size, box=box, end=end)
+
+
+def callout_box(layout: CaptionLayout, gfx: GraphicsStyle) -> Box:
+    """The callout bar: centred above the caption (above its popped size too)."""
+    center_x = (layout.box.left + layout.box.right) / 2
+    height = layout.box.bottom - layout.box.top
+    bottom = layout.box.bottom - height * layout.pop - gfx.callout_gap_px
+    return Box(left=center_x - gfx.callout_width_px / 2, top=bottom - gfx.callout_height_px,
+               right=center_x + gfx.callout_width_px / 2, bottom=bottom)
+
+
+def inside(box: Box, outer: Box) -> bool:
+    return (box.left >= outer.left - 0.5 and box.right <= outer.right + 0.5
+            and box.top >= outer.top - 0.5 and box.bottom <= outer.bottom + 0.5)
 
 
 def _ass_color(hex_rgb: str) -> str:
@@ -185,8 +261,26 @@ def _ass_text(text: str) -> str:
     return text.replace("\\", "/").replace("{", "(").replace("}", ")")
 
 
-def write_ass(layouts: list[CaptionLayout], style: Style, path: Path) -> Path:
-    cap = style.captions
+def _accented(lines: list[str], accent: Accent, color: str, base: str) -> str:
+    out = []
+    for li, line in enumerate(lines):
+        words = [_ass_text(w) for w in line.split(" ")]
+        if li == accent.line and accent.word < len(words):
+            words[accent.word] = f"{{\\1c{color}&}}{words[accent.word]}{{\\1c{base}&}}"
+        out.append(" ".join(words))
+    return r"\N".join(out)
+
+
+def write_ass(
+    layouts: list[CaptionLayout],
+    style: Style,
+    path: Path,
+    *,
+    title: TitleLayout | None = None,
+    emphasis: set[int] | frozenset[int] = frozenset(),
+    accents: list[Accent] | None = None,
+) -> Path:
+    cap, gfx = style.captions, style.graphics
     zone = safe_box(style.safe_zone)
     margin_v = round(CANVAS_H - zone.bottom + cap.outline_px + cap.shadow_px)
     header = f"""[Script Info]
@@ -210,13 +304,39 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     x = round((zone.left + zone.right) / 2)
     y = round(zone.bottom - cap.outline_px - cap.shadow_px)
     events = []
+    accent_color, base_color = _ass_color(gfx.accent_color), _ass_color(cap.color)
+    by_chunk = {a.chunk: a for a in accents or []}
     for lay in layouts:
         if lay.end - lay.start <= 0:
             continue
-        text = r"\N".join(_ass_text(line) for line in lay.lines)
+        span = f"{_ass_time(lay.start)},{_ass_time(lay.end)}"
+        accent = by_chunk.get(lay.chunk)
+        if accent is not None:
+            text = _accented(lay.lines, accent, accent_color, base_color)
+            pop, ms = round(lay.pop * 100), gfx.accent_pop_ms
+            text = (f"{{\\t(0,{ms},\\fscx{pop}\\fscy{pop})"
+                    f"\\t({ms},{2 * ms},\\fscx100\\fscy100)}}" + text)
+        else:
+            text = r"\N".join(_ass_text(line) for line in lay.lines)
         events.append(
-            f"Dialogue: 0,{_ass_time(lay.start)},{_ass_time(lay.end)},Caption,,0,0,0,,"
+            f"Dialogue: 0,{span},Caption,,0,0,0,,"
             f"{{\\an2\\pos({x},{y})\\fs{lay.font_size}}}{text}"
+        )
+        if gfx.callouts and lay.chunk in emphasis:
+            bar = callout_box(lay, gfx)
+            w, h = gfx.callout_width_px, gfx.callout_height_px
+            events.append(
+                f"Dialogue: 1,{span},Caption,,0,0,0,,"
+                f"{{\\an7\\pos({bar.left:.0f},{bar.top:.0f})\\bord0\\shad0"
+                f"\\1c{accent_color}&\\p1}}m 0 0 l {w} 0 {w} {h} 0 {h}{{\\p0}}"
+            )
+    if title is not None:
+        center_x = round((title.box.left + title.box.right) / 2)
+        text = r"\N".join(title.lines)
+        events.append(
+            f"Dialogue: 2,{_ass_time(0)},{_ass_time(title.end)},Caption,,0,0,0,,"
+            f"{{\\an8\\pos({center_x},{round(title.box.top)})\\fs{title.font_size}"
+            f"\\fad({gfx.title_in_ms},{gfx.title_out_ms})}}{text}"
         )
     path.write_text(header + "\n".join(events) + "\n", encoding="utf-8")
     return path
@@ -241,7 +361,8 @@ def crop_commands(
 
 
 def zoom_expression(framing: Framing, segments: list[Segment]) -> str | None:
-    """ffmpeg zoompan z= expression of output time (`it`), or None without zooms."""
+    """ffmpeg zoompan z= expression of output time (`it`), or None without zooms or drifts.
+    Punch-ins add up; a drift multiplies the result."""
     terms = []
     for z in framing.zooms:
         a = to_output(segments, z.start)
@@ -253,7 +374,19 @@ def zoom_expression(framing: Framing, segments: list[Segment]) -> str | None:
         fall = f"({b:.4f}-it)/{ramp:.4f}"
         # commas inside a filter-graph expression must be escaped as \\,
         terms.append(f"{z.scale - 1:.4f}*clip(min({rise}\\,{fall})\\,0\\,1)")
-    return "1+" + "+".join(terms) if terms else None
+    drifts = []
+    for d in framing.drifts:
+        a = to_output(segments, d.start)
+        b = to_output(segments, d.end, not_before=a)
+        if b - a <= 0 or not any(s.start - 1e-6 <= d.start < s.end for s in segments):
+            continue
+        slope = (d.scale_to - d.scale_from) / (b - a)
+        drifts.append(f"gte(it\\,{a:.4f})*lt(it\\,{b:.4f})"
+                      f"*({d.scale_from - 1:.5f}+{slope:.6f}*(it-{a:.4f}))")
+    if not terms and not drifts:
+        return None
+    zoom = "1+" + "+".join(terms) if terms else "1"
+    return zoom if not drifts else f"({zoom})*(1+{'+'.join(drifts)})"
 
 
 def level_ok(level: media.LoudnessStats, render: RenderStyle) -> bool:
@@ -393,8 +526,10 @@ def render(
     out_path: Path,
     preview: bool,
     fmt: OutputFormat | None = None,
+    title: str | None = None,
 ) -> RenderResult:
-    """Render the Reel. `fmt` is the final size and frame rate (default: the style's)."""
+    """Render the Reel. `fmt` is the final size and frame rate (default: the style's);
+    `title` adds a title card."""
     job_dir.mkdir(parents=True, exist_ok=True)
     clips, framings = _clips(source, framing)
     bounds = clip_bounds(clips)
@@ -403,14 +538,22 @@ def render(
         fmt, fmt_notes = output_format(style, clips[0].media, None, None)
     fps = min(fmt.fps, style.render.preview_max_fps) if preview else fmt.fps
     segments = snap_segments(plan.segments, fps, bounds)
-    layouts, warnings = layout_captions(plan.captions, segments, style)
-    write_ass(layouts, style, job_dir / CAPTIONS_FILE)
+    shift = overlaps(segments, plan.transitions, bounds, fps)
+    kinds = {t.after + 1: t.kind for t in plan.transitions}
+    accents = [a for a in plan.accents if a.chunk < len(plan.captions)]
+    layouts, warnings = layout_captions(
+        plan.captions, segments, style, shift, {a.chunk for a in accents}
+    )
+    title_card = layout_title(title, style) if title else None
+    write_ass(layouts, style, job_dir / CAPTIONS_FILE, title=title_card,
+              emphasis=set(plan.emphasis), accents=accents)
     fonts = job_dir / FONTS_DIR
     fonts.mkdir(parents=True, exist_ok=True)
     shutil.copy2(font_path(style), fonts / font_path(style).name)
     for old in job_dir.glob("crop*.cmd"):
         old.unlink()
     pieces = []
+    starts = piece_starts(segments, bounds)
     for n, (k, piece_segments) in enumerate(pieces_of(segments, bounds)):
         clip, clip_framing = clips[k], framings[k]
         name = f"crop@fr{n}"
@@ -430,6 +573,8 @@ def render(
             crop_commands_file=commands_file,
             zoom_expr=zoom_expression(clip_framing, piece_segments),
             zoom_anchor_y=clip_framing.face_target_y if clip_framing.path else 0.5,
+            overlap=shift[starts[n]],
+            transition="fadeblack" if kinds.get(starts[n]) == "dip" else "fade",
         ))
     if preview:
         encode = style.render.preview
@@ -473,7 +618,7 @@ def render(
         )
         warnings += notes
     info = media.probe(target)
-    expected = output_duration(segments)
+    expected = output_duration(segments, shift)
     if abs(info.duration_s - expected) > 0.5:
         warnings.append(
             f"Rendered length {info.duration_s:.1f} s differs from the plan ({expected:.1f} s)."

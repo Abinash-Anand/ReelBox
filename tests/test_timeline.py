@@ -68,3 +68,34 @@ def test_split_at_clips_cuts_segments_that_cross_a_boundary() -> None:
     assert out[-1].kind == "scene"
     short = split_at_clips([Segment(start=3.98, end=6.0)], BOUNDS, min_length=0.05)
     assert [(s.start, s.end) for s in short] == [(4.0, 6.0)]
+
+
+def test_crossfade_shortens_the_reel_by_its_length_and_captions_follow() -> None:
+    from reelbox.contracts import Transition
+    from reelbox.timeline import overlaps, piece_starts
+
+    bounds = [(0.0, 10.0), (10.0, 20.0)]
+    segs = [Segment(start=1, end=4), Segment(start=4.5, end=8), Segment(start=12, end=18)]
+    assert piece_starts(segs, bounds) == [0, 2]
+    fade = [Transition(after=1, kind="crossfade", duration_s=0.5)]
+    shift = overlaps(segs, fade, bounds, fps=30)
+    assert shift == [0.0, 0.0, 0.5]
+    assert output_duration(segs, shift) == pytest.approx(output_duration(segs) - 0.5)
+    # a word at 13.0 s in clip 2 is heard 0.5 s earlier, and its caption moves with it
+    assert to_output(segs, 13.0, overlaps=shift) == pytest.approx(to_output(segs, 13.0) - 0.5)
+    assert to_output(segs, 2.0, overlaps=shift) == pytest.approx(1.0)  # before the fade: same
+    assert to_source(segs, to_output(segs, 15.0, overlaps=shift), shift) == pytest.approx(15.0)
+
+
+def test_transition_only_at_a_jump_and_never_longer_than_half_a_piece() -> None:
+    from reelbox.contracts import Transition
+    from reelbox.timeline import overlaps
+
+    bounds = [(0.0, 10.0), (10.0, 20.0)]
+    segs = [Segment(start=1, end=4), Segment(start=4.5, end=8), Segment(start=12, end=12.6)]
+    inside = [Transition(after=0, kind="crossfade", duration_s=0.5)]  # same piece: a cut
+    assert overlaps(segs, inside, bounds, fps=30) == [0.0, 0.0, 0.0]
+    long = [Transition(after=1, kind="dip", duration_s=2.0)]
+    assert overlaps(segs, long, bounds, fps=30)[2] == pytest.approx(0.3)  # half of 0.6 s
+    tiny = [Transition(after=1, kind="crossfade", duration_s=0.04)]  # under two frames
+    assert overlaps(segs, tiny, bounds, fps=30) == [0.0, 0.0, 0.0]

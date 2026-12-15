@@ -25,7 +25,7 @@ from reelbox.stages.frame import (
 )
 
 STYLE = load_style(Path("config/style.yaml"))
-FR, ZONE = STYLE.framing, STYLE.safe_zone
+FR, ZONE, MO = STYLE.framing, STYLE.safe_zone, STYLE.motion
 PLAN = EditPlan(segments=[Segment(start=0, end=8)], captions=[])
 
 
@@ -125,11 +125,11 @@ def test_zooms_at_sentence_starts_are_spaced() -> None:
     chunks = [CaptionChunk(start=i * 2.0, end=i * 2.0 + 1.9, lines=[f"Point {i}."],
                            word_indices=[i]) for i in range(10)]
     plan = EditPlan(segments=[Segment(start=0, end=20)], captions=chunks)
-    zooms = plan_zooms(plan, FR)
+    zooms = plan_zooms(plan, MO)
     assert zooms and zooms[0].start == 0
     gaps = [b.start - a.start for a, b in zip(zooms, zooms[1:], strict=False)]
-    assert all(g >= FR.zoom_every_s for g in gaps)
-    off = plan_zooms(plan, FR.model_copy(update={"zoom_scale": 1.0}))
+    assert all(g >= MO.zoom_every_s for g in gaps)
+    off = plan_zooms(plan, MO.model_copy(update={"zoom_scale_min": 1.0, "zoom_scale_max": 1.0}))
     assert off == []
 
 
@@ -225,7 +225,7 @@ def test_each_clip_is_framed_on_its_own(landscape: Path) -> None:
             return super().detect(frame)
 
     framing, warnings = plan_job_framing(clips, bounds, plan, FR, ZONE,
-                                         Counting(lambda t: (0.5, 0.4)))
+                                         Counting(lambda t: (0.5, 0.4)), MO)
     a, b, c = framing.clips
     assert a.method == "face" and a.path[0].t == pytest.approx(0.0)
     assert b.method == "face" and b.path[0].t == pytest.approx(8.0)  # joined time
@@ -233,3 +233,49 @@ def test_each_clip_is_framed_on_its_own(landscape: Path) -> None:
     assert c.method == "center" and c.path == []  # not in the plan: no face search
     assert [z.start for z in a.zooms] == [1.0] and b.zooms == [] and c.zooms == []
     assert len(calls) == 2 * 8 * FR.sample_fps
+
+
+def _drift_plan() -> tuple[EditPlan, list[tuple[float, float]]]:
+    bounds = [(0.0, 30.0), (30.0, 60.0)]
+    segments = [Segment(start=1.0, end=9.0), Segment(start=9.5, end=20.0),  # one piece
+                Segment(start=31.0, end=37.0, kind="scene"), Segment(start=40.0, end=58.0)]
+    return EditPlan(segments=segments, captions=[]), bounds
+
+
+def test_serene_drift_stays_within_its_range() -> None:
+    from reelbox.stages.frame import plan_drifts
+
+    serene = load_style(mood="serene").motion
+    plan, bounds = _drift_plan()
+    drifts = plan_drifts(plan, bounds, 0, False, serene)
+    drifts += plan_drifts(plan, bounds, 1, False, serene)
+    assert drifts
+    for d in drifts:
+        for scale in (d.scale_from, d.scale_to):
+            assert serene.drift_scale_min - 1e-9 <= scale <= serene.drift_scale_max + 1e-9
+        rate = abs(d.scale_to - d.scale_from) / (d.end - d.start)
+        assert rate <= serene.drift_speed + 1e-6
+    # continuous across the cut inside a piece: the next drift starts where the last ended
+    first_piece = [d for d in drifts if d.start < 20.0]
+    for a, b in zip(first_piece, first_piece[1:], strict=False):
+        assert b.scale_from == pytest.approx(a.scale_to, abs=1e-6)
+    # "scenery" moves only scenes and centre-cropped clips
+    scenery = serene.model_copy(update={"drift": "scenery"})
+    only = plan_drifts(plan, bounds, 1, False, scenery)
+    assert only and all(31.0 <= d.start < 37.0 for d in only)
+    assert plan_drifts(plan, bounds, 0, False, serene.model_copy(update={"drift": "off"})) == []
+
+
+def test_crisp_micro_zooms_stay_within_their_range() -> None:
+    crisp = load_style(mood="crisp").motion
+    texts = ["Here is the plan.", "Why does it work?", "It saves 30 minutes.", "That is all.",
+             "We ship it today!", "Then we rest."]
+    chunks = [CaptionChunk(start=i * 5.0, end=i * 5.0 + 4.0, lines=[t], word_indices=[i])
+              for i, t in enumerate(texts)]
+    plan = EditPlan(segments=[Segment(start=0, end=30)], captions=chunks, emphasis=[1, 2, 4])
+    zooms = plan_zooms(plan, crisp)
+    assert len(zooms) >= 4
+    assert all(crisp.zoom_scale_min <= z.scale <= crisp.zoom_scale_max for z in zooms)
+    assert all(1.08 <= z.scale <= 1.14 for z in zooms)
+    by_start = {z.start: z.scale for z in zooms}
+    assert by_start[5.0] == crisp.zoom_scale_max and by_start[0.0] == crisp.zoom_scale_min

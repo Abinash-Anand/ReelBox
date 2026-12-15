@@ -44,10 +44,11 @@ small fixes don't.
 - [x] Render joins clips of different sizes, fps and rotations (one crop/zoom chain per piece, scaled before the join); silent clips get silence. Real check: hackathon parts 1 and 3 + generated scenery -> 26.4 s Reel, 9/9 hard checks.
 
 ## Phase 5: Themes → `docs/features/themes.md`
-- [ ] Contract: `MotionStyle`, `TransitionStyle`, `GraphicsStyle`; caption accents.
-- [ ] Moods `serene` and `playful` added; `crisp` and `calm` extended.
-- [ ] Transitions (crossfade / dip) with `timeline.py` accounting for overlaps.
-- [ ] Graphics via the caption file (title card, callout marker, caption accents), scaled with the frame.
+- [x] Contract: `MotionStyle` (`motion:`: punch-ins `zoom_scale_min/max`, drift `off|scenery|all`), `TransitionStyle` (`transitions:` cut/crossfade/dip at clip changes and after a moved hook), `GraphicsStyle` (`graphics:` title card, callouts, accents); `EditPlan.transitions/emphasis/accents`, `Framing.drifts`, `Job.title`.
+- [x] Moods `serene` and `playful` added; `crisp` (1.08–1.14× key-point zooms, callouts) and `calm` (short crossfades, thinner outline) extended.
+- [x] Transitions (xfade / acrossfade) with `timeline.overlaps` (rounded to frames, at most half the shorter piece); captions, eval and contact sheet use the same mapping.
+- [x] Graphics via the caption file (title card `--title`, callout bar, accent word with a pop, spaced ≥ 60/cap s), scaled with the frame.
+- [x] Found on real clips and fixed: a caption built before scenes were inserted stayed up over the scenery (split at jumps); two captions during a crossfade (one at a time). New eval checks: `captions_one_at_a_time`, `captions_within_a_shot`, `graphics_in_safe_zone`, `accents_capped`, `length_matches_plan`. Real checks: multi-clip `serene` 13/13, hackathon `crisp` and `playful` all pass.
 
 ## Phase 6: Hill-climbing loops
 Protocol per iteration: run → read the eval and contact sheet → name one issue and the stage or

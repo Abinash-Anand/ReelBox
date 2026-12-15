@@ -1,5 +1,5 @@
 # ReelBox style guide. Every look and pacing number lives here, not in code.
-# Moods in presets/ (crisp, calm) override parts of this file: reelbox --mood crisp run ...
+# Moods in presets/ (serene, crisp, calm, playful) override parts of this file: reelbox --mood crisp run ...
 
 transcription:
   model: small          # faster-whisper size: tiny, base, small, medium, large-v3
@@ -56,10 +56,44 @@ framing:
   dead_zone: 0.05         # small head moves don't move the frame
   max_speed: 0.8          # frame follows at most 80% of its width per second
   max_scale: 1.3          # zoom used at most to lift a low face out of the UI zone
-  zoom_scale: 1.08        # gentle punch-in at a new sentence; 1.0 = no zooms
-  zoom_every_s: 6
+
+# Camera moves on top of the framing. Moods change these most.
+motion:
+  zoom_scale_min: 1.08    # gentle punch-in at a new sentence; 1.0 (both) = no zooms
+  zoom_scale_max: 1.08    # ...on key points: the hook, a question, an exclamation, a number
+  zoom_every_s: 6         # at most one punch-in per 6 s of Reel
   zoom_hold_s: 2.0
   zoom_ramp_s: 0.3
+  drift: "off"            # slow push-in/pull-out: "off", scenery (scenes, no-face clips) or all
+  drift_scale_min: 1.02
+  drift_scale_max: 1.05
+  drift_speed: 0.006      # scale change per second (1.02 -> 1.05 takes 5 s)
+
+# Where the Reel jumps (another clip, or after a hook moved to the front).
+transitions:
+  kind: cut               # cut, crossfade, or dip (through black)
+  duration_ms: 400        # the pieces overlap this long, so the Reel gets shorter
+  at_clip_changes: true
+  after_hook: false
+
+# Drawn on the caption canvas, inside the safe zone.
+graphics:
+  accent_color: "#FFD400"
+  title_font_size: 64     # title card (reelbox run --title "..."), shrunk to fit
+  title_min_font_size: 40
+  title_max_chars: 22     # per line, two lines at most
+  title_margin_px: 24     # below the top of the safe zone
+  title_in_ms: 300
+  title_hold_ms: 2200
+  title_out_ms: 400
+  callouts: false         # a short accent bar above the caption at key points
+  callout_width_px: 90
+  callout_height_px: 10
+  callout_gap_px: 16
+  accents_per_min: 0      # highlighted word with a small pop; at most this many a minute
+  accent_pop: 1.08
+  accent_pop_ms: 120
+  accent_min_letters: 5   # shorter words (without digits) aren't accented
 
 # Hook and story selection. Only the transcript text is sent, never video or audio.
 llm:

@@ -10,21 +10,34 @@ import string
 from dataclasses import dataclass, field
 
 from reelbox.contracts import (
+    Accent,
     CaptionChunk,
     CaptionStyle,
     EditPlan,
+    GraphicsStyle,
     PacingStyle,
     Segment,
     StageError,
     StoryPick,
     Transcript,
+    Transition,
+    TransitionStyle,
     Word,
 )
-from reelbox.timeline import Bounds, output_duration, split_at_clips, to_output
+from reelbox.timeline import (
+    Bounds,
+    clip_at,
+    output_duration,
+    overlaps,
+    piece_starts,
+    split_at_clips,
+    to_output,
+)
 
 PLAN_FILE = "edit_plan.json"
 SENTENCE_END = (".", "!", "?", "…")
 MIN_SEGMENT_S = 0.05
+ACCENT_WINDOW_S = 60.0  # accents_per_min counts accents in any window this long
 _STRIP = string.punctuation + "„“”‚‘’«»…–—"
 
 
@@ -454,9 +467,51 @@ def _shrink(scenes: list[Segment], speech: list[Segment], excess: float, floor: 
     return out
 
 
+def _segment_of(word: Word, segments: list[Segment]) -> int | None:
+    mid = (word.start + word.end) / 2
+    for i, seg in enumerate(segments):
+        if seg.start - _EPS <= mid <= seg.end + _EPS:
+            return i
+    return None
+
+
+def _split_at_jumps(
+    chunk: CaptionChunk, segments: list[Segment], bounds: Bounds, words: list[Word],
+    min_s: float,
+) -> list[CaptionChunk]:
+    """Split a caption whose words play on both sides of a jump (a scene put between them,
+    another clip, a moved hook), so no caption stays up across it."""
+    parts: list[list[int]] = [[]]
+    last: int | None = None
+    for i in chunk.word_indices:
+        at = _segment_of(words[i], segments)
+        if parts[-1] and at is not None and last is not None and at != last and (
+            at != last + 1 or segments[at].start < segments[last].end - _EPS
+            or clip_at(bounds, segments[at].start) != clip_at(bounds, segments[last].start)
+        ):
+            parts.append([])
+        parts[-1].append(i)
+        last = at if at is not None else last
+    if len(parts) == 1:
+        return [chunk]
+    width = max(len(line) for line in chunk.lines)
+    out = []
+    for n, idx in enumerate(parts):
+        start = chunk.start if n == 0 else words[idx[0]].start
+        end = chunk.end if n == len(parts) - 1 else words[idx[-1]].end
+        own = _segment_of(words[idx[0]], segments)
+        if end - start < min_s and own is not None:  # stay readable, inside its own segment
+            seg = segments[own]
+            end = min(max(end, start + min_s), seg.end)
+            start = max(seg.start, min(start, end - min_s))
+        out.append(CaptionChunk(start=start, end=end, word_indices=idx,
+                                lines=wrap([words[i].text for i in idx], width)))
+    return out
+
+
 def with_scenes(
     result: PlanResult | None, scenes: list[Segment], bounds: Bounds, transcript: Transcript,
-    pacing: PacingStyle,
+    pacing: PacingStyle, min_caption_s: float = 0.0,
 ) -> PlanResult:
     """Put the scenes into a speech plan (or make a scenes-only plan when nobody speaks).
 
@@ -499,10 +554,108 @@ def with_scenes(
     body = sorted(speech[head:] + kept_scenes, key=lambda s: s.start)
     segments = speech[:head] + body
     captions = []
-    for chunk in plan.captions:  # a caption ends with its speech, not across a scene
+    pieces = [part for chunk in plan.captions
+              for part in _split_at_jumps(chunk, segments, bounds, words, min_caption_s)]
+    for chunk in pieces:  # a caption ends with its speech, not across a scene
         last = words[chunk.word_indices[-1]]
-        own = [s for s in segments if s.start - _EPS <= last.end <= s.end + _EPS]
-        end = min(chunk.end, own[0].end) if own else chunk.end
-        captions.append(chunk.model_copy(update={"end": max(end, last.end)}))
+        at = _segment_of(last, segments)  # by its middle: an end can spill past the clip
+        end = chunk.end if at is None else min(chunk.end, segments[at].end)
+        if at is not None and last.end <= segments[at].end:
+            end = max(end, last.end)
+        captions.append(chunk.model_copy(update={"end": max(end, chunk.start)}))
     new = plan.model_copy(update={"segments": segments, "captions": captions})
     return PlanResult(plan=new, warnings=warnings)
+
+
+def hook_end(plan: EditPlan) -> int | None:
+    """Index of the hook's last segment (the hook plays first), or None without a hook."""
+    if plan.hook is None:
+        return None
+    last = None
+    for i, seg in enumerate(plan.segments):
+        if seg.start >= plan.hook.start - _EPS and seg.end <= plan.hook.end + _EPS:
+            last = i
+        else:
+            break
+    return last
+
+
+def plan_transitions(plan: EditPlan, bounds: Bounds, style: TransitionStyle) -> list[Transition]:
+    """Crossfades or dips where the Reel jumps: to another clip, and after a moved hook."""
+    if style.kind == "cut" or style.duration_ms <= 0:
+        return []
+    segs = plan.segments
+    where: set[int] = set()
+    for n in piece_starts(segs, bounds)[1:]:
+        if style.at_clip_changes and clip_at(bounds, segs[n].start) != clip_at(
+            bounds, segs[n - 1].start
+        ):
+            where.add(n - 1)
+    head = hook_end(plan)
+    if style.after_hook and head is not None and head + 1 in piece_starts(segs, bounds):
+        where.add(head)
+    return [Transition(after=i, kind=style.kind, duration_s=style.duration_ms / 1000)
+            for i in sorted(where)]
+
+
+def _key_point(chunk: CaptionChunk) -> bool:
+    text = " ".join(chunk.lines)
+    return text.rstrip("\"'”“»)]").endswith(("!", "?")) or any(ch.isdigit() for ch in text)
+
+
+def plan_emphasis(plan: EditPlan) -> list[int]:
+    """Key-point captions: the hook's first caption, questions, exclamations, numbers."""
+    marked = {g for g, c in enumerate(plan.captions) if _key_point(c)}
+    if plan.hook is not None:
+        first = [g for g, c in enumerate(plan.captions)
+                 if plan.hook.start - _EPS <= c.start < plan.hook.end]
+        if first:
+            marked.add(min(first, key=lambda g: plan.captions[g].start))
+    return sorted(marked)
+
+
+def _accent_word(g: int, chunk: CaptionChunk, min_letters: int) -> Accent | None:
+    """The word to highlight: the first with a digit, else the longest long-enough word."""
+    best: tuple[int, int, int] | None = None  # (score, line, word)
+    for li, line in enumerate(chunk.lines):
+        for wi, word in enumerate(line.split(" ")):
+            core = normalize(word)
+            if any(ch.isdigit() for ch in core):
+                score = 1000
+            elif sum(ch.isalpha() for ch in core) >= min_letters:
+                score = len(core)
+            else:
+                continue
+            if best is None or score > best[0]:
+                best = (score, li, wi)
+    return None if best is None else Accent(chunk=g, line=best[1], word=best[2])
+
+
+def plan_accents(plan: EditPlan, bounds: Bounds, style: GraphicsStyle) -> list[Accent]:
+    """Highlighted words, never more than accents_per_min in any minute of the Reel and
+    spread out: at least a minute / accents_per_min apart. Over the cap, the earliest are
+    kept."""
+    if style.accents_per_min <= 0:
+        return []
+    shift = overlaps(plan.segments, plan.transitions, bounds)
+    candidates = []
+    for g, chunk in enumerate(plan.captions):
+        accent = _accent_word(g, chunk, style.accent_min_letters)
+        if accent is not None:
+            candidates.append((to_output(plan.segments, chunk.start, overlaps=shift), g, accent))
+    gap = ACCENT_WINDOW_S / style.accents_per_min
+    kept: list[tuple[float, Accent]] = []
+    for t, _, accent in sorted(candidates, key=lambda c: (c[0], c[1])):
+        recent = [k for k, _ in kept if t - k < ACCENT_WINDOW_S]
+        if len(recent) < style.accents_per_min and (not kept or t - kept[-1][0] >= gap - 1e-9):
+            kept.append((t, accent))
+    return sorted((a for _, a in kept), key=lambda a: a.chunk)
+
+
+def with_look(plan: EditPlan, bounds: Bounds, transitions: TransitionStyle,
+              graphics: GraphicsStyle) -> EditPlan:
+    """Add the mood's transitions, key points and caption accents to a finished plan."""
+    plan = plan.model_copy(update={"transitions": plan_transitions(plan, bounds, transitions)})
+    plan.emphasis = plan_emphasis(plan)
+    plan.accents = plan_accents(plan, bounds, graphics)
+    return plan

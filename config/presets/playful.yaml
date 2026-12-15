@@ -1,0 +1,33 @@
+# Mood "playful": casual. Snappy cuts, lively but capped zooms, quick dips at jumps,
+# caption accents (a highlighted word with a small pop), capped per minute.
+# Only what's listed here overrides ../style.yaml.
+pacing:
+  max_pause_ms: 220
+  sentence_pause_ms: 350
+  lead_in_ms: 60
+  tail_ms: 250
+  max_length_s: 40
+
+captions:
+  max_chars: 14
+  max_duration_s: 1.8
+
+motion:
+  zoom_scale_min: 1.06
+  zoom_scale_max: 1.12
+  zoom_every_s: 3.5
+  zoom_hold_s: 1.2
+  zoom_ramp_s: 0.15
+  drift: "off"
+
+transitions:
+  kind: dip
+  duration_ms: 240
+  at_clip_changes: true
+  after_hook: true
+
+graphics:
+  accents_per_min: 8
+  accent_pop: 1.1
+  accent_pop_ms: 110
+  accent_min_letters: 6

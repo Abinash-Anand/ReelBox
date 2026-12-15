@@ -97,6 +97,7 @@ class Job(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     output: Output | None = None
     mood: str | None = None  # preset from config/presets/; None = the plain style guide
+    title: str | None = None  # title card text (--title); None = no title card
     output_format: OutputFormat | None = None  # None (older jobs): the style's default
     # The clips, in order. source_path / media describe the first; source_hash covers all.
     sources: list[SourceClip] = Field(default_factory=list)
@@ -270,10 +271,62 @@ class FramingStyle(BaseModel):
     dead_zone: float = Field(ge=0)  # ignore face moves smaller than this share of crop width
     max_speed: float = Field(gt=0)  # max crop move per second, as a share of crop width
     max_scale: float = Field(ge=1)  # largest zoom used to lift a low face out of the UI zone
-    zoom_scale: float = Field(ge=1)  # punch-in size at story beats; 1.0 turns zooms off
+
+
+class MotionStyle(BaseModel):
+    """Camera moves on top of the framing: punch-ins at sentences, slow drifts."""
+
+    # Punch-in at a new sentence: zoom_scale_min, or zoom_scale_max on a key point (the hook,
+    # a question, an exclamation, a number). 1.0 for both turns zooms off.
+    zoom_scale_min: float = Field(ge=1)
+    zoom_scale_max: float = Field(ge=1)
     zoom_every_s: float = Field(gt=0)  # at most one zoom per this many output seconds
     zoom_hold_s: float = Field(gt=0)
     zoom_ramp_s: float = Field(ge=0)
+    # Slow push-in / pull-out over a whole segment: "off", "scenery" (scenes and clips with
+    # no face) or "all". The scale moves between drift_scale_min and _max at drift_speed.
+    drift: Literal["off", "scenery", "all"] = "off"
+    drift_scale_min: float = Field(default=1.02, ge=1)
+    drift_scale_max: float = Field(default=1.05, ge=1)
+    drift_speed: float = Field(default=0.006, gt=0)  # scale change per second
+
+    @model_validator(mode="after")
+    def _ranges(self) -> MotionStyle:
+        if self.zoom_scale_max < self.zoom_scale_min:
+            raise ValueError("motion.zoom_scale_max is below zoom_scale_min")
+        if self.drift_scale_max < self.drift_scale_min:
+            raise ValueError("motion.drift_scale_max is below drift_scale_min")
+        return self
+
+
+class TransitionStyle(BaseModel):
+    """How pieces meet. Only where the Reel jumps: between clips, and after a moved hook."""
+
+    kind: Literal["cut", "crossfade", "dip"] = "cut"  # dip = through black
+    duration_ms: int = Field(default=400, ge=0)  # shortened to fit short pieces; tiny = a cut
+    at_clip_changes: bool = True
+    after_hook: bool = False
+
+
+class GraphicsStyle(BaseModel):
+    """Title card, callout marker and caption accents, drawn on the caption canvas."""
+
+    accent_color: str = "#FFD400"  # #RRGGBB, for callouts and accented words
+    title_font_size: int = Field(default=64, gt=0)  # shrunk to fit the safe zone's width
+    title_min_font_size: int = Field(default=40, gt=0)
+    title_max_chars: int = Field(default=22, gt=0)  # per line, two lines at most
+    title_margin_px: int = Field(default=24, ge=0)  # below the top of the safe zone
+    title_in_ms: int = Field(default=300, ge=0)
+    title_hold_ms: int = Field(default=2200, ge=0)
+    title_out_ms: int = Field(default=400, ge=0)
+    callouts: bool = False  # a short bar above captions at key points
+    callout_width_px: int = Field(default=90, gt=0)
+    callout_height_px: int = Field(default=10, gt=0)
+    callout_gap_px: int = Field(default=16, ge=0)
+    accents_per_min: int = Field(default=0, ge=0)  # highlighted word + pop; 0 = none
+    accent_pop: float = Field(default=1.08, ge=1)  # caption scale at the top of the pop
+    accent_pop_ms: int = Field(default=120, ge=0)  # time to grow, and again to settle
+    accent_min_letters: int = Field(default=5, ge=1)  # shorter words (no digits) aren't accented
 
 
 class LLMStyle(BaseModel):
@@ -322,6 +375,9 @@ class Style(BaseModel):
     safe_zone: SafeZone
     render: RenderStyle
     framing: FramingStyle
+    motion: MotionStyle
+    transitions: TransitionStyle = Field(default_factory=TransitionStyle)
+    graphics: GraphicsStyle = Field(default_factory=GraphicsStyle)
     llm: LLMStyle
     watch: WatchStyle
     eval: EvalStyle
@@ -356,6 +412,23 @@ class CaptionChunk(BaseModel):
     word_indices: list[int] = Field(min_length=1)  # into Transcript.words
 
 
+class Transition(BaseModel):
+    """A crossfade or dip between segments[after] and segments[after + 1]. The two overlap by
+    `duration_s`, so the Reel is that much shorter (render may shorten it to fit)."""
+
+    after: int = Field(ge=0)
+    kind: Literal["crossfade", "dip"]
+    duration_s: float = Field(gt=0)
+
+
+class Accent(BaseModel):
+    """A highlighted word in captions[chunk]: lines[line].split(" ")[word]."""
+
+    chunk: int = Field(ge=0)
+    line: int = Field(ge=0)
+    word: int = Field(ge=0)
+
+
 class EditPlan(BaseModel):
     """Stored as jobs/<id>/edit_plan.json. Segments are in output order."""
 
@@ -364,6 +437,9 @@ class EditPlan(BaseModel):
     dropped_words: list[int] = Field(default_factory=list)  # fillers removed, Transcript indices
     hook: Segment | None = None  # set by M5
     source: str = "rules"  # "rules" or "llm" (M5)
+    transitions: list[Transition] = Field(default_factory=list)
+    emphasis: list[int] = Field(default_factory=list)  # key-point caption chunks, by index
+    accents: list[Accent] = Field(default_factory=list)
 
     @property
     def duration(self) -> float:
@@ -410,6 +486,15 @@ class Zoom(BaseModel):
     ramp_s: float = Field(ge=0)
 
 
+class Drift(BaseModel):
+    """A slow, steady scale change from scale_from to scale_to between start and end."""
+
+    start: float = Field(ge=0)
+    end: float = Field(ge=0)
+    scale_from: float = Field(ge=1)
+    scale_to: float = Field(ge=1)
+
+
 class Framing(BaseModel):
     """Stored as jobs/<id>/framing.json. Pixel values are in the upright source frame.
 
@@ -425,6 +510,7 @@ class Framing(BaseModel):
     face_target_y: float = 0.5
     base_scale: float = Field(default=1.0, ge=1)
     zooms: list[Zoom] = Field(default_factory=list)
+    drifts: list[Drift] = Field(default_factory=list)
 
 
 class JobFraming(BaseModel):

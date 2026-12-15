@@ -31,7 +31,16 @@ from reelbox.contracts import (
 from reelbox.geometry import crop_at
 from reelbox.stages import frame, plan, render, transcribe
 from reelbox.store import load_artifact, save_artifact
-from reelbox.timeline import Bounds, clip_at, clip_bounds, output_duration, to_output, to_source
+from reelbox.timeline import (
+    Bounds,
+    clip_at,
+    clip_bounds,
+    output_duration,
+    overlaps,
+    piece_starts,
+    to_output,
+    to_source,
+)
 
 EVALS_DIR = "evals"
 
@@ -53,6 +62,8 @@ DIRECTION: dict[str, str | None] = {
     "words_kept_share": None,
     "scene_shortest_s": None,
     "scene_longest_s": None,
+    "transitions": None,
+    "accents_per_min": None,
 }
 
 
@@ -81,13 +92,30 @@ def ensure_done(job: Job) -> Path:
     return reel
 
 
-def cut_times(segments: list[Segment]) -> list[float]:
-    """Output seconds of every cut between segments."""
+def cut_times(segments: list[Segment], shift: list[float] | None = None) -> list[float]:
+    """Output seconds of every cut between segments (a crossfade's start)."""
     times, total = [], 0.0
-    for seg in segments[:-1]:
-        total += seg.duration
+    for i, seg in enumerate(segments[:-1]):
+        total += seg.duration - (shift[i + 1] if shift else 0.0)
         times.append(total)
     return times
+
+
+def captions_across_jumps(
+    layouts: list[render.CaptionLayout], segments: list[Segment], shift: list[float],
+    bounds: Bounds, slack: float,
+) -> list[str]:
+    """Captions that stay up across a jump (another clip, a scene, the hook's end): shown
+    before the jump begins and still after its transition is over."""
+    cuts = [0.0, *cut_times(segments, shift)]
+    jumps = [(cuts[n], cuts[n] + shift[n]) for n in piece_starts(segments, bounds)[1:]]
+    return [" ".join(lay.lines) for lay in layouts
+            if any(lay.start < a - slack and lay.end > b + slack for a, b in jumps)]
+
+
+def accents_capped(times: list[float], per_min: int) -> bool:
+    """No minute of the Reel holds more than `per_min` accents."""
+    return all(sum(t <= u < t + 60 for u in times) <= per_min for t in times)
 
 
 def cuts_inside_words(
@@ -107,7 +135,8 @@ def cuts_inside_words(
 
 
 def _kept_words(plan_: EditPlan, transcript: Transcript, segments: list[Segment],
-                tolerance_s: float) -> list[tuple[float, float, int]]:
+                tolerance_s: float, shift: list[float] | None = None,
+                ) -> list[tuple[float, float, int]]:
     """(output start, output end, index) of every word heard in the Reel, in output order."""
     skip = set(plan_.dropped_words)
     out = []
@@ -117,8 +146,8 @@ def _kept_words(plan_: EditPlan, transcript: Transcript, segments: list[Segment]
         if not any(s.start - tolerance_s <= word.start and word.end <= s.end + tolerance_s
                    for s in segments):
             continue
-        start = to_output(segments, word.start)
-        out.append((start, to_output(segments, word.end, not_before=start), i))
+        start = to_output(segments, word.start, overlaps=shift)
+        out.append((start, to_output(segments, word.end, not_before=start, overlaps=shift), i))
     return sorted(out)
 
 
@@ -143,18 +172,19 @@ def loudness_jumps(
 
 
 def crop_motion(
-    framing: JobFraming, bounds: Bounds, segments: list[Segment], fps: float, deadband: float
+    framing: JobFraming, bounds: Bounds, segments: list[Segment], fps: float, deadband: float,
+    shift: list[float] | None = None,
 ) -> tuple[float, float]:
     """(95th percentile crop speed in crop widths per second, direction reversals per second).
 
     Steps that cross a cut are left out: a jump there is a new shot, not a moving frame.
     """
-    duration = output_duration(segments)
+    duration = output_duration(segments, shift)
     frames = max(2, round(duration * fps))  # frame k is at k / fps
-    cuts = cut_times(segments)
+    cuts = cut_times(segments, shift)
     centres = []
     for k in range(frames):
-        t = to_source(segments, k / fps)
+        t = to_source(segments, k / fps, shift)
         box = crop_at(framing.clips[clip_at(bounds, t)], t, with_zooms=False)
         centres.append((box.x + box.width / 2, box.y + box.height / 2, box.width))
     speeds, signs = [], []
@@ -208,6 +238,7 @@ def evaluate(job: Job, job_dir: Path, style: Style, label: str) -> EvalReport:
     width, height, fps = reel_shape(job, style)
     bounds = clip_bounds(job.sources)
     segments = render.snap_segments(files.plan.segments, fps, bounds)
+    shift = overlaps(segments, files.plan.transitions, bounds, fps)
     tolerance = ev.word_cut_tolerance_ms / 1000
     hard: dict[str, bool] = {}
     metrics: dict[str, float] = {}
@@ -233,42 +264,59 @@ def evaluate(job: Job, job_dir: Path, style: Style, label: str) -> EvalReport:
         segments, files.transcript, files.plan.dropped_words, tolerance
     )
 
-    layouts, _ = render.layout_captions(files.plan.captions, segments, style)
+    accents = files.plan.accents
+    layouts, _ = render.layout_captions(
+        files.plan.captions, segments, style, shift, {a.chunk for a in accents}
+    )
     shown = [lay for lay in layouts if lay.end > lay.start]
     slack = 1 / fps
     hard["captions_long_enough"] = all(
         lay.end - lay.start >= style.captions.min_duration_s - slack for lay in shown
     )
     zone = render.safe_box(style.safe_zone)
-    hard["captions_in_safe_zone"] = all(
-        lay.box.left >= zone.left - 0.5 and lay.box.right <= zone.right + 0.5
-        and lay.box.top >= zone.top - 0.5 and lay.box.bottom <= zone.bottom + 0.5
-        for lay in shown
+    hard["captions_in_safe_zone"] = all(render.inside(lay.box, zone) for lay in shown)
+    ordered = sorted(shown, key=lambda lay: lay.start)
+    hard["captions_one_at_a_time"] = all(
+        a.end <= b.start + 1e-6 for a, b in zip(ordered, ordered[1:], strict=False)
     )
+    hard["captions_within_a_shot"] = not captions_across_jumps(shown, segments, shift, bounds,
+                                                               slack)
+    graphics = [render.callout_box(lay, style.graphics) for lay in shown
+                if style.graphics.callouts and lay.chunk in set(files.plan.emphasis)]
+    title = render.layout_title(job.title, style) if job.title else None
+    graphics += [title.box] if title else []
+    if graphics:
+        hard["graphics_in_safe_zone"] = all(render.inside(b, zone) for b in graphics)
+    if accents:
+        times = [layouts[a.chunk].start for a in accents if a.chunk < len(layouts)]
+        hard["accents_capped"] = accents_capped(times, style.graphics.accents_per_min)
     if files.plan.source == "llm" and files.plan.hook is not None:
         hook = files.plan.hook
         hard["hook_first"] = abs(files.plan.segments[0].start - hook.start) < tolerance
     else:
         skipped.append("hook_first: rule plan, no hook picked")
 
-    cuts = cut_times(segments)
+    cuts = cut_times(segments, shift)
     jumps = loudness_jumps(media.momentary_loudness(reel), cuts, ev.silence_lufs)
     if jumps:
         metrics["cut_jump_db_max"] = round(max(jumps), 2)
         metrics["cut_jump_db_mean"] = round(sum(jumps) / len(jumps), 2)
-    length = output_duration(segments)
+    length = output_duration(segments, shift)
+    hard["length_matches_plan"] = abs(info.duration_s - length) <= 0.1
     metrics["length_s"] = round(length, 2)
     metrics["length_share"] = round(length / style.pacing.max_length_s, 3)
     metrics["shortest_segment_s"] = round(min(s.duration for s in segments), 2)
     metrics["cuts_per_min"] = round(len(cuts) / length * 60, 2)
     zooms = sum(len(f.zooms) for f in files.framing.clips)
     metrics["zooms_per_min"] = round(zooms / length * 60, 2)
+    metrics["transitions"] = sum(1 for d in shift if d > 0)
+    metrics["accents_per_min"] = round(len(accents) / length * 60, 2)
     scenes = [s.duration for s in segments if s.kind == "scene"]
     if scenes:
         metrics["scene_shortest_s"] = round(min(scenes), 2)
         metrics["scene_longest_s"] = round(max(scenes), 2)
 
-    words = _kept_words(files.plan, files.transcript, segments, tolerance)
+    words = _kept_words(files.plan, files.transcript, segments, tolerance, shift)
     if words:
         gaps = [b[0] - a[1] for a, b in zip(words, words[1:], strict=False)]
         metrics["longest_pause_ms"] = round(max(gaps, default=0.0) * 1000)
@@ -276,11 +324,12 @@ def evaluate(job: Job, job_dir: Path, style: Style, label: str) -> EvalReport:
     lags = []
     for chunk, lay in zip(files.plan.captions, layouts, strict=True):
         first = files.transcript.words[chunk.word_indices[0]]
-        lags.append(abs(lay.start - to_output(segments, first.start)))
+        lags.append(abs(lay.start - to_output(segments, first.start, overlaps=shift)))
     if lags:
         metrics["caption_lag_ms"] = round(sum(lags) / len(lags) * 1000, 1)
 
-    speed, reversals = crop_motion(files.framing, bounds, segments, fps, ev.jitter_deadband)
+    speed, reversals = crop_motion(files.framing, bounds, segments, fps, ev.jitter_deadband,
+                                   shift)
     metrics["crop_speed_p95"] = round(speed, 4)
     metrics["crop_reversals_per_s"] = round(reversals, 3)
 

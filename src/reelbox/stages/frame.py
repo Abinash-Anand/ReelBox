@@ -1,7 +1,8 @@
 """Stage 4: choose the 9:16 crop over time (framing.json).
 
 Follows the speaker's face smoothly, lifts a low face out of Instagram's bottom UI zone,
-and adds gentle zooms at new sentences. Falls back to a centre crop when no face is found.
+and adds the mood's motion: punch-ins at new sentences, slow drifts. Falls back to a centre
+crop when no face is found.
 """
 
 from __future__ import annotations
@@ -18,18 +19,20 @@ from reelbox import media
 from reelbox.contracts import (
     CaptionChunk,
     CropBox,
+    Drift,
     EditPlan,
     FacePoint,
     Framing,
     FramingStyle,
     JobFraming,
     MediaInfo,
+    MotionStyle,
     SafeZone,
     SourceClip,
     StageError,
     Zoom,
 )
-from reelbox.timeline import Bounds, to_output
+from reelbox.timeline import Bounds, piece_starts, to_output
 
 FRAMING_FILE = "framing.json"
 TARGET_W, TARGET_H = 9, 16
@@ -186,27 +189,78 @@ def _sentence_starts(chunks: list[CaptionChunk]) -> list[int]:
     return starts
 
 
-def plan_zooms(plan: EditPlan, style: FramingStyle) -> list[Zoom]:
-    """A gentle punch-in at new sentences, at most one per zoom_every_s output seconds."""
-    if style.zoom_scale <= 1.0 or not plan.captions:
+def plan_zooms(plan: EditPlan, motion: MotionStyle) -> list[Zoom]:
+    """A punch-in at new sentences, at most one per zoom_every_s output seconds: the bigger
+    zoom_scale_max on key points (plan.emphasis), zoom_scale_min elsewhere."""
+    if motion.zoom_scale_max <= 1.0 or not plan.captions:
         return []
+    key = set(plan.emphasis)
     zooms: list[Zoom] = []
-    last_out = -style.zoom_every_s
+    last_out = -motion.zoom_every_s
     chunks = plan.captions
     for g in _sentence_starts(chunks):
+        scale = motion.zoom_scale_max if g in key else motion.zoom_scale_min
         start = chunks[g].start
         start_out = to_output(plan.segments, start)
-        if start_out - last_out < style.zoom_every_s:
+        if scale <= 1.0 or start_out - last_out < motion.zoom_every_s:
             continue
         end = chunks[g].end
         for c in chunks[g:]:
             end = c.end
             held = to_output(plan.segments, end, not_before=start_out) - start_out
-            if held >= style.zoom_hold_s or c.lines[-1].endswith(SENTENCE_END):
+            if held >= motion.zoom_hold_s or c.lines[-1].endswith(SENTENCE_END):
                 break
-        zooms.append(Zoom(start=start, end=end, scale=style.zoom_scale, ramp_s=style.zoom_ramp_s))
+        zooms.append(Zoom(start=start, end=end, scale=scale, ramp_s=motion.zoom_ramp_s))
         last_out = start_out
     return zooms
+
+
+def _bounce(t: float, low: float, high: float, speed: float, rising: bool) -> float:
+    """Scale after t seconds moving at `speed` between low and high, turning at the ends."""
+    span = high - low
+    if span <= 0:
+        return low
+    pos = (t * speed) % (2 * span)
+    up = pos if pos <= span else 2 * span - pos
+    return low + up if rising else high - up
+
+
+def plan_drifts(
+    plan: EditPlan, bounds: Bounds, clip: int, centred: bool, motion: MotionStyle
+) -> list[Drift]:
+    """Slow push-ins / pull-outs for one clip's segments, continuous within a piece and
+    alternating direction from piece to piece. Each Drift is one straight stretch."""
+    if motion.drift == "off":
+        return []
+    segs = plan.segments
+    starts = piece_starts(segs, bounds)
+    low, high, speed = motion.drift_scale_min, motion.drift_scale_max, motion.drift_speed
+    period = (high - low) / speed if high > low else float("inf")
+    drifts: list[Drift] = []
+    for n, first in enumerate(starts):
+        last = starts[n + 1] if n + 1 < len(starts) else len(segs)
+        start, end = bounds[clip]
+        if not start - 1e-6 <= segs[first].start < end:
+            continue
+        rising = n % 2 == 0
+        t = 0.0  # seconds into the piece
+        for seg in segs[first:last]:
+            moving = motion.drift == "all" or seg.kind == "scene" or centred
+            a = seg.start
+            while moving and a < seg.end - 1e-6:
+                local = t + (a - seg.start)
+                to_turn = period - (local % period) if period != float("inf") else float("inf")
+                if to_turn < 1e-6:  # on a turning point (float rounding): a whole leg
+                    to_turn = period
+                b = min(seg.end, a + to_turn)
+                drifts.append(Drift(
+                    start=a, end=b,
+                    scale_from=_bounce(local, low, high, speed, rising),
+                    scale_to=_bounce(local + (b - a) - 1e-9, low, high, speed, rising),
+                ))
+                a = b
+            t += seg.duration
+    return drifts
 
 
 def detect_path(
@@ -250,7 +304,7 @@ def plan_framing(
         raise StageError(f"The video is only {width}x{height} pixels.", "Use a real recording.")
     crop = center_crop(width, height)
     if zooms is None:
-        zooms = plan_zooms(plan, style)
+        zooms = []
     framing = Framing(source_width=width, source_height=height, crop=crop, zooms=zooms)
     if detector is None:
         return FramingResult(framing)
@@ -280,10 +334,12 @@ def plan_job_framing(
     style: FramingStyle,
     zone: SafeZone,
     detector: FaceDetector | None,
+    motion: MotionStyle | None = None,
 ) -> tuple[JobFraming, list[str]]:
     """Frame each clip on its own: the face where one is clear, else a steady centre crop.
-    Clips the plan doesn't use get a centre crop without looking for faces."""
-    zooms = plan_zooms(plan, style)
+    Clips the plan doesn't use get a centre crop without looking for faces. `motion` adds
+    punch-ins and drifts (none without it)."""
+    zooms = plan_zooms(plan, motion) if motion else []
     framings: list[Framing] = []
     warnings: list[str] = []
     for k, clip in enumerate(clips):
@@ -295,6 +351,9 @@ def plan_job_framing(
                for z in zooms if start - 1e-6 <= z.start < end]
         result = plan_framing(clip.media, Path(clip.path), plan, style, zone,
                               detector if used else None, offset=start, zooms=own)
+        if motion is not None:
+            centred = result.framing.method == "center"
+            result.framing.drifts = plan_drifts(plan, bounds, k, centred, motion)
         framings.append(result.framing)
         speech = any(start - 1e-6 <= seg.start < end and seg.kind == "speech"
                      for seg in plan.segments)

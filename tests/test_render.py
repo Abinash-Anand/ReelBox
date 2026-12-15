@@ -8,6 +8,7 @@ from numpy.typing import NDArray
 from reelbox import media
 from reelbox.config import load_style
 from reelbox.contracts import (
+    Accent,
     CaptionChunk,
     CropBox,
     EditPlan,
@@ -18,12 +19,16 @@ from reelbox.contracts import (
     Segment,
     SourceClip,
     StageError,
+    Transition,
     Zoom,
 )
 from reelbox.stages.frame import plan_job_framing
 from reelbox.stages.render import (
+    callout_box,
     crop_commands,
+    inside,
     layout_captions,
+    layout_title,
     output_format,
     render,
     safe_box,
@@ -307,3 +312,105 @@ def test_mixed_sizes_rotation_and_silent_clips_render_without_stretching(
     assert info.audio_duration_s == pytest.approx(5.5, abs=0.1)  # silence fills clip 3
     for t in (1.0, 3.0, 4.8):  # one frame from each clip
         assert _square_shape(media.grab_frame(reel, t, 540, 960)) == pytest.approx(1.0, abs=0.06)
+
+
+TITLES = ["Stuttgart", "Stuttgart in winter: a slow walk through the old town",
+          "Geschwindigkeitsbegrenzungsschild am Marktplatz"]
+
+
+@pytest.mark.parametrize("mood", ["serene", "crisp", "calm", "playful"])
+def test_title_card_and_markers_stay_inside_the_safe_zone_at_every_resolution(mood: str) -> None:
+    style = load_style(mood=mood)
+    zone = safe_box(style.safe_zone)
+    chunks = [chunk(0, 1, "Most people spend", "hours editing"),
+              chunk(1, 2, "Geschwindigkeitsbegrenzung"), chunk(2, 3, "Hi")]
+    layouts, _ = layout_captions(chunks, [Segment(start=0, end=3)], style, None, {0, 1, 2})
+    boxes = [callout_box(lay, style.graphics) for lay in layouts]
+    for text in TITLES:
+        title = layout_title(text, style)
+        assert title is not None and len(title.lines) <= 2
+        boxes.append(title.box)
+    for lay in layouts:  # an accent pop grows the caption from its bottom centre
+        b, pop = lay.box, lay.pop
+        half = (b.right - b.left) * pop / 2
+        mid = (b.left + b.right) / 2
+        assert mid - half >= zone.left - 0.5 and mid + half <= zone.right + 0.5
+        assert b.bottom - (b.bottom - b.top) * pop >= zone.top
+    for name, size in style.render.resolutions.items():
+        k = size.width / 1080  # the canvas scales with the frame
+        scaled_zone = type(zone)(zone.left * k, zone.top * k, zone.right * k, zone.bottom * k)
+        for b in boxes:
+            scaled = type(b)(b.left * k, b.top * k, b.right * k, b.bottom * k)
+            assert inside(scaled, scaled_zone), (name, b)
+    assert layout_title("   ", style) is None
+
+
+def _bright_box(frame: NDArray[np.uint8]) -> tuple[float, float, float, float]:
+    ys, xs = np.nonzero(frame.min(axis=2) > 200)
+    h, w = frame.shape[:2]
+    return xs.min() / w, ys.min() / h, (xs.max() + 1) / w, (ys.max() + 1) / h
+
+
+SHORT_TITLE = FAST.model_copy(deep=True)
+SHORT_TITLE.graphics.title_hold_ms = 1000  # gone by 1.7 s
+
+
+def test_rendered_title_is_inside_the_safe_zone(red_then_blue: Path, tmp_path: Path) -> None:
+    plan = EditPlan(segments=[Segment(start=0.5, end=3.0)], captions=[])
+    framing = Framing(
+        source_width=640, source_height=360, crop=CropBox(x=218, y=0, width=202, height=360)
+    )
+    z = STYLE.safe_zone
+    for preview in (True, False):
+        out = tmp_path / "reel.mp4"
+        result = render(tmp_path / "job", red_then_blue, plan, framing, SHORT_TITLE, out,
+                        preview, title="Stuttgart in winter")
+        frame = media.grab_frame(Path(result.output.path), 1.0, 270, 480)
+        left, top, right, bottom = _bright_box(frame)
+        assert left >= z.left - 0.01 and right <= 1 - z.right + 0.01
+        assert top >= z.top - 0.01 and bottom <= 0.4
+        late = media.grab_frame(Path(result.output.path), 2.3, 270, 480)
+        assert not (late.min(axis=2) > 200).any()  # the title has faded out
+
+
+def test_crossfade_shortens_the_render_and_keeps_audio_in_step(
+    red_then_blue: Path, tmp_path: Path
+) -> None:
+    framing = Framing(
+        source_width=640, source_height=360, crop=CropBox(x=218, y=0, width=202, height=360)
+    )
+    for kind in ("crossfade", "dip"):
+        plan = EditPlan(
+            segments=[Segment(start=4.0, end=5.5), Segment(start=0.5, end=2.0)],
+            captions=[chunk(4.0, 5.4, "Blue first"), chunk(0.6, 1.9, "then red")],
+            hook=Segment(start=4.0, end=5.5),
+            transitions=[Transition(after=0, kind=kind, duration_s=0.5)],
+        )
+        result = render(tmp_path / kind, red_then_blue, plan, framing, FAST,
+                        tmp_path / "x.mp4", preview=True)
+        reel = Path(result.output.path)
+        info = media.probe(reel)
+        assert info.duration_s == pytest.approx(2.5, abs=0.1) and result.warnings == []
+        assert info.video_duration_s is not None and info.audio_duration_s is not None
+        assert abs(info.video_duration_s - info.audio_duration_s) <= 0.05
+        mid = media.grab_frame(reel, 1.25, 54, 96)[5, 27].astype(int)  # RGB, middle of the fade
+        if kind == "crossfade":  # half blue, half red
+            assert 60 < mid[0] < 200 and 60 < mid[2] < 200
+        else:  # through black
+            assert mid.max() < 110  # ffmpeg fadeblack: 86 of 252 at the middle
+        ass = (tmp_path / kind / "captions.ass").read_text(encoding="utf-8")
+        assert "Dialogue: 0,0:00:01.10," in ass  # "then red": 1.5 + 0.1 - 0.5 s overlap
+        assert "Dialogue: 0,0:00:00.00,0:00:01.10," in ass  # "Blue first" makes way for it
+
+
+def test_accents_and_callouts_are_written_to_the_captions(tmp_path: Path) -> None:
+    style = load_style(mood="crisp")
+    style.graphics.accents_per_min = 4
+    chunks = [chunk(0, 1, "Most people spend", "hours editing"), chunk(1, 2, "Was it hard?")]
+    layouts, _ = layout_captions(chunks, [Segment(start=0, end=2)], style, None, {0})
+    path = write_ass(layouts, style, tmp_path / "c.ass", emphasis={1},
+                     accents=[Accent(chunk=0, line=1, word=1)])
+    text = path.read_text(encoding="utf-8")
+    assert "hours {\\1c&H0000D4FF&}editing{\\1c&H00FFFFFF&}" in text
+    assert text.count("\\t(") == 2 and "\\fscx110" not in text
+    assert text.count("\\p1") == 1  # one callout, on the question

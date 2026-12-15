@@ -32,7 +32,7 @@ from reelbox.contracts import (
 from reelbox.llm import LLMClient, LLMError
 from reelbox.stages import frame, ingest, plan, render, transcribe
 from reelbox.store import job_dir, list_jobs, load_artifact, load_job, save_artifact, save_job
-from reelbox.timeline import clip_bounds
+from reelbox.timeline import clip_bounds, output_duration, overlaps
 from reelbox.watch import FolderWatcher, move_to_done, videos_in
 
 DEFAULT_JOBS_DIR = Path("jobs")
@@ -115,8 +115,10 @@ def _stage_plan(job: Job, ctx: StageContext) -> list[str]:
             result, notes = _story_plan(folder, transcript, ctx, pacing)
         if result is None:
             result = plan.plan_edit(transcript, pacing, ctx.style.captions)
-    result = plan.with_scenes(result, scenes, bounds, transcript, ctx.style.pacing)
-    save_artifact(folder, plan.PLAN_FILE, result.plan)
+    result = plan.with_scenes(result, scenes, bounds, transcript, ctx.style.pacing,
+                              ctx.style.captions.min_duration_s)
+    edit = plan.with_look(result.plan, bounds, ctx.style.transitions, ctx.style.graphics)
+    save_artifact(folder, plan.PLAN_FILE, edit)
     return notes + result.warnings
 
 
@@ -170,7 +172,7 @@ def _stage_frame(job: Job, ctx: StageContext) -> list[str]:
     edit = _load(folder, plan.PLAN_FILE, EditPlan, "plan")
     framing, warnings = frame.plan_job_framing(
         job.sources, clip_bounds(job.sources), edit, ctx.style.framing, ctx.style.safe_zone,
-        make_face_detector(ctx.style),
+        make_face_detector(ctx.style), ctx.style.motion,
     )
     save_artifact(folder, frame.FRAMING_FILE, framing)
     return warnings
@@ -195,7 +197,7 @@ def _stage_render(job: Job, ctx: StageContext) -> list[str]:
         job.output_format = fmt
     result = render.render(
         folder, job.sources, edit, framing, ctx.style, output_path(job, ctx), ctx.preview,
-        fmt=fmt,
+        fmt=fmt, title=job.title,
     )
     job.output = result.output
     return (notes if not ctx.preview else []) + result.warnings
@@ -325,6 +327,14 @@ def _should_ask(ctx: StageContext, watching: bool) -> bool:
         and _is_terminal()
 
 
+def _title(args: argparse.Namespace, kept: str | None) -> str | None:
+    """--title wins (an empty one removes the title card); else the job keeps its title."""
+    given: str | None = getattr(args, "title", None)
+    if given is None:
+        return kept
+    return " ".join(given.split()) or None
+
+
 def make_reel(video: Path | list[Path], args: argparse.Namespace, new_version: bool = False,
               watching: bool = False, name: str | None = None) -> int:
     """Make (or finish) the Reel for one recording, or for clips joined in order.
@@ -344,6 +354,7 @@ def make_reel(video: Path | list[Path], args: argparse.Namespace, new_version: b
             ctx = _context(args, done.mood)  # the final matches the preview's mood
         same_mood = ctx.style.mood == done.mood
         done.mood = ctx.style.mood
+        done.title = _title(args, done.title)
         if _should_ask(ctx, watching) and not _ask_format(ctx):
             return 130
         print(f"Rendering the final Reel for {done.id} (only a preview existed).")
@@ -359,6 +370,7 @@ def make_reel(video: Path | list[Path], args: argparse.Namespace, new_version: b
                   f"reelbox --mood {args.mood} run --new-version <video>")
         return 0
     result.job.mood = ctx.style.mood
+    result.job.title = _title(args, result.job.title)
     if _should_ask(ctx, watching) and not _ask_format(ctx):
         return 130
     if result.resumed:
@@ -468,6 +480,7 @@ def cmd_rerun(args: argparse.Namespace) -> int:
         if args.from_stage in ("frame", "render"):
             print("  Pacing and captions change only from the plan stage: --from plan")
     job.mood = ctx.style.mood
+    job.title = _title(args, job.title)
     missing = [c.path for c in job.sources if not Path(c.path).is_file()]
     if missing:
         print(f"The recording for {job.id} is gone: {missing[0]}", file=sys.stderr)
@@ -514,10 +527,12 @@ def _score(job_id: str, jobs_root: Path, args: argparse.Namespace, label: str,
     if sheet and job.output is not None:
         files = evaluate.load_files(folder)
         fps = evaluate.reel_shape(job, style)[2]
-        segments = render.snap_segments(files.plan.segments, fps, clip_bounds(job.sources))
+        bounds = clip_bounds(job.sources)
+        segments = render.snap_segments(files.plan.segments, fps, bounds)
+        shift = overlaps(segments, files.plan.transitions, bounds, fps)
         evaluate.contact_sheet(
-            Path(job.output.path), evaluate.cut_times(segments),
-            sum(s.duration for s in segments), fps, style.eval,
+            Path(job.output.path), evaluate.cut_times(segments, shift),
+            min(output_duration(segments, shift), job.output.duration_s), fps, style.eval,
             folder / evaluate.EVALS_DIR / f"{label}.png",
         )
     return report, folder
@@ -609,6 +624,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="output size: 1080p, 2k or 4k (default: render.resolution in the style)")
     run.add_argument("--fps", default=None, choices=list(render.FPS_CHOICES),
                      help="frame rate: 30, 60 or source (default: render.fps in the style)")
+    run.add_argument("--title", default=None,
+                     help="title card shown at the start, e.g. \"Stuttgart in winter\"")
     run.set_defaults(func=cmd_run)
 
     rerun = sub.add_parser("rerun", help="run a job again, optionally from one stage")
@@ -622,6 +639,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="output size: 1080p, 2k or 4k (default: render.resolution in the style)")
     rerun.add_argument("--fps", default=None, choices=list(render.FPS_CHOICES),
                      help="frame rate: 30, 60 or source (default: render.fps in the style)")
+    rerun.add_argument("--title", default=None,
+                       help="change the title card (\"\" removes it); --from render is enough")
     rerun.set_defaults(func=cmd_rerun)
 
     watch = sub.add_parser("watch", help="make a Reel from each new recording in a folder")

@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from reelbox.config import load_style
-from reelbox.contracts import StageError, StoryPick, Transcript, Word
+from reelbox.contracts import EditPlan, StageError, StoryPick, Transcript, Word
 from reelbox.stages.plan import (
     PickError,
     ends_sentence,
@@ -313,3 +313,89 @@ def test_a_word_cut_off_at_a_clip_end_stays_in_its_clip() -> None:
     bounds = [(0.0, 1.6), (1.6, 6.0)]
     result = with_scenes(plan_edit(t, PACING, CAPTIONS), [], bounds, t, PACING)
     assert all(s.end <= 1.6 + 1e-6 for s in result.plan.segments)
+
+
+def _chatty_plan(n: int, every_s: float) -> EditPlan:
+    from reelbox.contracts import CaptionChunk, EditPlan, Segment
+
+    chunks = [CaptionChunk(start=i * every_s, end=i * every_s + every_s * 0.9,
+                           lines=[f"Wonderful moment {i}"], word_indices=[i]) for i in range(n)]
+    return EditPlan(segments=[Segment(start=0, end=n * every_s)], captions=chunks)
+
+
+def test_playful_accents_never_exceed_their_cap_per_minute() -> None:
+    from reelbox.stages.plan import plan_accents
+
+    playful = load_style(mood="playful").graphics
+    cap = playful.accents_per_min
+    plan = _chatty_plan(150, 1.0)  # 150 s, a candidate every second
+    bounds = [(0.0, 150.0)]
+    accents = plan_accents(plan, bounds, playful)
+    times = sorted(plan.captions[a.chunk].start for a in accents)
+    assert len(times) >= cap  # the cap is used, not starved
+    for t in times:  # any 60 s window holds at most `cap`
+        assert sum(t <= u < t + 60 for u in times) <= cap
+    gap = 60 / cap
+    assert times[0] == 0.0  # earliest kept
+    assert all(b - a >= gap - 1e-9 for a, b in zip(times, times[1:], strict=False))  # spread
+    for a in accents:  # the highlighted word is a long one
+        word = plan.captions[a.chunk].lines[a.line].split(" ")[a.word]
+        assert len(word) >= playful.accent_min_letters or any(c.isdigit() for c in word)
+    off = playful.model_copy(update={"accents_per_min": 0})
+    assert plan_accents(plan, bounds, off) == []
+
+
+def test_transitions_go_where_the_reel_jumps() -> None:
+    from reelbox.contracts import EditPlan, Segment
+    from reelbox.stages.plan import plan_emphasis, plan_transitions
+
+    serene = load_style(mood="serene")
+    bounds = [(0.0, 30.0), (30.0, 60.0)]
+    plan = EditPlan(
+        segments=[Segment(start=20, end=24), Segment(start=2, end=8), Segment(start=9, end=15),
+                  Segment(start=33, end=39, kind="scene")],
+        captions=[], hook=Segment(start=20, end=24),
+    )
+    where = plan_transitions(plan, bounds, serene.transitions)
+    assert [(t.after, t.kind) for t in where] == [(0, "crossfade"), (2, "crossfade")]
+    no_hook = serene.transitions.model_copy(update={"after_hook": False})
+    assert [t.after for t in plan_transitions(plan, bounds, no_hook)] == [2]
+    assert plan_transitions(plan, bounds, load_style(mood="crisp").transitions) == []
+    assert plan_emphasis(plan) == []
+
+
+def test_key_points_are_the_hook_questions_and_numbers() -> None:
+    from reelbox.contracts import CaptionChunk, EditPlan, Segment
+    from reelbox.stages.plan import plan_emphasis
+
+    lines = ["We built it", "in one weekend.", "Was it hard?", "Not really.", "We used 3 GPUs."]
+    chunks = [CaptionChunk(start=10 + i, end=10.9 + i, lines=[t], word_indices=[i])
+              for i, t in enumerate(lines)]
+    plan = EditPlan(segments=[Segment(start=10, end=15)], captions=chunks,
+                    hook=Segment(start=10, end=12))
+    assert plan_emphasis(plan) == [0, 2, 4]
+
+
+def test_a_caption_never_spans_a_scene_put_between_its_words() -> None:
+    from reelbox.contracts import CaptionChunk, Segment
+    from reelbox.stages.plan import PlanResult
+
+    # "Old town" ends clip 1, "so quiet." starts clip 3, after speechless scenery: a plan made
+    # before the scenes go in can hold all four words in one caption
+    t = make([("Old", 8.0, 8.3), ("town", 8.4, 8.9), ("so", 20.3, 20.5), ("quiet.", 20.6, 21.0)],
+             duration=24.0)
+    bounds = [(0.0, 9.2), (9.2, 20.0), (20.0, 24.0)]
+    scenes = find_scenes(t, bounds, PACING)
+    plain = EditPlan(segments=[Segment(start=7.9, end=9.1), Segment(start=20.2, end=21.4)],
+                     captions=[CaptionChunk(start=8.0, end=21.0, lines=["Old town", "so quiet."],
+                                            word_indices=[0, 1, 2, 3])])
+    result = with_scenes(PlanResult(plain), scenes, bounds, t, PACING, CAPTIONS.min_duration_s)
+    segs = result.plan.segments
+    assert [s.kind for s in segs] == ["speech", "scene", "speech"]
+    scene_at, scene_end = to_output(segs, segs[1].start), to_output(segs, segs[1].end)
+    for chunk in result.plan.captions:
+        start = to_output(segs, chunk.start)
+        end = to_output(segs, chunk.end, not_before=start)
+        assert end <= scene_at + 1e-6 or start >= scene_end - 1e-6, chunk
+        assert chunk.end - chunk.start >= CAPTIONS.min_duration_s - 1e-6
+    assert [" ".join(c.lines) for c in result.plan.captions] == ["Old town", "so quiet."]

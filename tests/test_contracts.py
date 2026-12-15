@@ -118,11 +118,11 @@ def test_story_pick_needs_a_hook() -> None:
 
 def test_moods_override_only_what_they_list() -> None:
     base, crisp, calm = load_style(), load_style(mood="crisp"), load_style(mood="calm")
-    assert available_moods() == ["calm", "crisp"]
+    assert available_moods() == ["calm", "crisp", "playful", "serene"]
     assert (base.mood, crisp.mood, calm.mood) == (None, "crisp", "calm")
     assert crisp.pacing.max_length_s == 45 and base.pacing.max_length_s == 60
     assert crisp.pacing.max_pause_ms < base.pacing.max_pause_ms < calm.pacing.max_pause_ms
-    assert crisp.framing.zoom_every_s < base.framing.zoom_every_s < calm.framing.zoom_every_s
+    assert crisp.motion.zoom_every_s < base.motion.zoom_every_s < calm.motion.zoom_every_s
     assert crisp.captions.min_duration_s >= 0.7 and calm.captions.min_duration_s >= 0.7
     assert crisp.safe_zone == base.safe_zone  # not in the preset: unchanged
     assert crisp.pacing.fillers == base.pacing.fillers
@@ -131,7 +131,7 @@ def test_moods_override_only_what_they_list() -> None:
 def test_unknown_mood_lists_the_ones_there_are() -> None:
     with pytest.raises(StageError) as err:
         load_style(mood="loud")
-    assert "loud" in err.value.message and "calm, crisp" in err.value.hint
+    assert "loud" in err.value.message and "calm, crisp, playful, serene" in err.value.hint
 
 
 def test_misspelled_mood_setting_is_reported(tmp_path: Path) -> None:
@@ -143,3 +143,39 @@ def test_misspelled_mood_setting_is_reported(tmp_path: Path) -> None:
     (config / "presets" / "crisp.yaml").write_text("pacing:\n  max_pause_ms: -5\n")
     with pytest.raises(StageError, match="with mood 'crisp'"):
         load_style(config / "style.yaml", mood="crisp")
+
+
+def test_every_mood_loads_with_its_motion_transitions_and_graphics() -> None:
+    moods = {m: load_style(mood=m) for m in available_moods()}
+    assert set(moods) == {"serene", "crisp", "calm", "playful"}
+    serene, crisp, calm, playful = (moods[m] for m in ("serene", "crisp", "calm", "playful"))
+    assert serene.motion.drift == "all" and serene.motion.zoom_scale_max == 1.0
+    assert (serene.motion.drift_scale_min, serene.motion.drift_scale_max) == (1.02, 1.05)
+    assert serene.transitions.kind == "crossfade" and serene.transitions.after_hook
+    assert (crisp.motion.zoom_scale_min, crisp.motion.zoom_scale_max) == (1.08, 1.14)
+    assert crisp.transitions.kind == "cut" and crisp.graphics.callouts
+    assert calm.transitions.kind == "crossfade" and calm.motion.zoom_every_s >= 10
+    assert playful.transitions.kind == "dip" and playful.graphics.accents_per_min > 0
+    assert load_style().transitions.kind == "cut"  # the plain style guide cuts, as before
+
+
+def test_new_style_numbers_are_all_in_the_style_file() -> None:
+    """No theme number falls back to a default in code: style.yaml lists every one."""
+    import yaml
+
+    from reelbox.contracts import GraphicsStyle, MotionStyle, TransitionStyle
+
+    raw = yaml.safe_load(Path("config/style.yaml").read_text(encoding="utf-8"))
+    for section, model in (("motion", MotionStyle), ("transitions", TransitionStyle),
+                           ("graphics", GraphicsStyle)):
+        assert set(raw[section]) == set(model.model_fields), section
+
+
+def test_motion_ranges_must_be_in_order() -> None:
+    from reelbox.contracts import MotionStyle
+
+    base = load_style().motion.model_dump()
+    with pytest.raises(ValidationError):
+        MotionStyle.model_validate({**base, "zoom_scale_min": 1.2, "zoom_scale_max": 1.1})
+    with pytest.raises(ValidationError):
+        MotionStyle.model_validate({**base, "drift_scale_min": 1.06, "drift_scale_max": 1.03})

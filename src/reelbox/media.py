@@ -240,6 +240,7 @@ class Cut:
     path: Path | None
     start: float
     end: float
+    overlap: float = 0.0  # seconds this cut crossfades with the one before it
 
 
 def _audio_inputs(cuts: list[Cut], first_index: int) -> tuple[list[str], list[int | None]]:
@@ -286,8 +287,23 @@ def _audio_chain(cuts: list[Cut], index: list[int | None], fade_s: float) -> str
             f"{src},asetpts=PTS-STARTPTS,aresample=48000,"
             f"aformat=sample_fmts=fltp:channel_layouts=stereo{fades}[a{j}]"
         )
-    parts.append("".join(f"[a{j}]" for j in range(len(cuts)))
-                 + f"concat=n={len(cuts)}:v=0:a=1[ac]")
+    runs: list[list[int]] = []  # cuts joined end to end; runs meet in crossfades
+    for j, cut in enumerate(cuts):
+        if j == 0 or cut.overlap > 0:
+            runs.append([j])
+        else:
+            runs[-1].append(j)
+    for r, run in enumerate(runs):
+        label = "[ac]" if len(runs) == 1 else f"[r{r}]"
+        ins = "".join(f"[a{j}]" for j in run)
+        parts.append(f"{ins}concat=n={len(run)}:v=0:a=1{label}" if len(run) > 1
+                     else f"{ins}anull{label}")
+    last = "[r0]"
+    for r in range(1, len(runs)):
+        out = "[ac]" if r == len(runs) - 1 else f"[x{r}]"
+        d = cuts[runs[r][0]].overlap
+        parts.append(f"{last}[r{r}]acrossfade=d={d:.6f}:c1=tri:c2=tri{out}")
+        last = out
     return ";\n".join(parts)
 
 
@@ -401,11 +417,39 @@ class Piece:
     crop_commands_file: str | None = None
     zoom_expr: str | None = None
     zoom_anchor_y: float = 0.5
+    overlap: float = 0.0  # seconds this piece overlaps the one before it (a transition)
+    transition: str = "fade"  # ffmpeg xfade name for that overlap: fade, or fadeblack (a dip)
 
 
 def piece_cuts(pieces: list[Piece]) -> list[Cut]:
     """The audio of the pieces, in output order."""
-    return [Cut(p.path if p.has_audio else None, s, e) for p in pieces for s, e in p.segments]
+    return [Cut(p.path if p.has_audio else None, s, e, p.overlap if j == 0 else 0.0)
+            for p in pieces for j, (s, e) in enumerate(p.segments)]
+
+
+def _join_video(chains: list[str], pieces: list[Piece], rate: str) -> str:
+    """Join the pieces' video into [vj]: concat, or xfade where a piece overlaps."""
+    if not any(p.overlap > 0 for p in pieces):
+        return "".join(f"{c}[v{k}];\n" for k, c in enumerate(chains)) + "".join(
+            f"[v{k}]" for k in range(len(chains))
+        ) + f"concat=n={len(chains)}:v=1:a=0[vj];\n"
+    # xfade needs one frame rate and time base on both sides
+    parts = [f"{c},fps={rate}[v{k}]" for k, c in enumerate(chains)]
+    length = sum(e - s for s, e in pieces[0].segments)
+    last = "[v0]"
+    for k in range(1, len(pieces)):
+        out = "[vj]" if k == len(pieces) - 1 else f"[j{k}]"
+        piece = pieces[k]
+        here = sum(e - s for s, e in piece.segments)
+        if piece.overlap > 0:
+            parts.append(f"{last}[v{k}]xfade=transition={piece.transition}"
+                         f":duration={piece.overlap:.6f}:offset={length - piece.overlap:.6f}{out}")
+            length += here - piece.overlap
+        else:
+            parts.append(f"{last}[v{k}]concat=n=2:v=1:a=0{out}")
+            length += here
+        last = out
+    return ";\n".join(parts) + ";\n"
 
 
 def render_reel(
@@ -450,9 +494,7 @@ def render_reel(
     if len(chains) == 1:
         video = chains[0] + "," + finish
     else:
-        video = "".join(f"{c}[v{k}];\n" for k, c in enumerate(chains)) + "".join(
-            f"[v{k}]" for k in range(len(chains))
-        ) + f"concat=n={len(chains)}:v=1:a=0," + finish
+        video = _join_video(chains, pieces, rate) + "[vj]" + finish
     cuts = piece_cuts(pieces)
     audio_args, index = _audio_inputs(cuts, len(pieces))
     norm = _loudnorm(cuts, workdir, render, render.true_peak_db, two_pass_loudness)

@@ -4,21 +4,35 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from reelbox.contracts import Segment, SourceClip
+from reelbox.contracts import Segment, SourceClip, Transition
 
 
-def to_output(segments: Sequence[Segment], t: float, not_before: float | None = None) -> float:
+def _offsets(segments: Sequence[Segment], overlaps: Sequence[float] | None) -> list[float]:
+    """Output start of each segment. overlaps[i] is how long segment i overlaps the one
+    before it (a crossfade), which pulls it and everything after it earlier."""
+    offsets: list[float] = []
+    total = 0.0
+    for i, seg in enumerate(segments):
+        total -= overlaps[i] if overlaps else 0.0
+        offsets.append(total)
+        total += seg.duration
+    return offsets
+
+
+def to_output(
+    segments: Sequence[Segment],
+    t: float,
+    not_before: float | None = None,
+    overlaps: Sequence[float] | None = None,
+) -> float:
     """Output time of source time `t`. Times inside a removed gap map to where the cut is.
 
     Segments are in output order, which need not be source order (a hook moved to the front).
     A time on a cut shared by two segments maps to the first match at or after `not_before`,
-    so an end time can be kept after its start time.
+    so an end time can be kept after its start time. `overlaps` (from `overlaps()`) account
+    for crossfades.
     """
-    offsets: list[float] = []
-    total = 0.0
-    for seg in segments:
-        offsets.append(total)
-        total += seg.duration
+    offsets = _offsets(segments, overlaps)
     inside = [off + (t - seg.start) for seg, off in zip(segments, offsets, strict=True)
               if seg.start <= t <= seg.end]
     if not_before is not None:
@@ -41,17 +55,20 @@ def to_output(segments: Sequence[Segment], t: float, not_before: float | None = 
     return offsets[last] + segments[last].duration
 
 
-def output_duration(segments: Sequence[Segment]) -> float:
-    return sum(s.duration for s in segments)
+def output_duration(
+    segments: Sequence[Segment], overlaps: Sequence[float] | None = None
+) -> float:
+    return sum(s.duration for s in segments) - (sum(overlaps) if overlaps else 0.0)
 
 
-def to_source(segments: Sequence[Segment], t_out: float) -> float:
-    """Source time shown at output time t_out (the inverse of to_output)."""
-    offset = 0.0
-    for seg in segments:
-        if t_out < offset + seg.duration:  # a cut point shows the next segment
-            return seg.start + max(0.0, t_out - offset)
-        offset += seg.duration
+def to_source(
+    segments: Sequence[Segment], t_out: float, overlaps: Sequence[float] | None = None
+) -> float:
+    """Source time shown at output time t_out (the inverse of to_output). Inside a crossfade
+    the outgoing segment counts."""
+    for seg, off in zip(segments, _offsets(segments, overlaps), strict=True):
+        if t_out < off + seg.duration:  # a cut point shows the next segment
+            return seg.start + max(0.0, t_out - off)
     return segments[-1].end if segments else t_out
 
 
@@ -102,4 +119,48 @@ def split_at_clips(segments: Sequence[Segment], bounds: Bounds,
                 start = end
         if seg.end - start >= max(min_length, _EDGE):
             out.append(seg.model_copy(update={"start": start, "end": seg.end}))
+    return out
+
+
+def piece_starts(segments: Sequence[Segment], bounds: Bounds) -> list[int]:
+    """Indices of the segments that start a piece: a run of segments that plays forward in
+    one clip. The Reel jumps (another clip, or back/forward in time) only at these."""
+    starts: list[int] = []
+    for i, seg in enumerate(segments):
+        if i == 0:
+            starts.append(0)
+            continue
+        prev = segments[i - 1]
+        jump = seg.start < prev.end - _EDGE
+        if jump or clip_at(bounds, seg.start) != clip_at(bounds, prev.start):
+            starts.append(i)
+    return starts
+
+
+def overlaps(
+    segments: Sequence[Segment],
+    transitions: Sequence[Transition],
+    bounds: Bounds,
+    fps: float | None = None,
+) -> list[float]:
+    """How long each segment overlaps the one before it. A transition only applies where a
+    piece starts; it is rounded to whole frames and shortened to half of the shorter piece
+    next to it, and one under two frames long is a plain cut."""
+    out = [0.0] * len(segments)
+    starts = piece_starts(segments, bounds)
+    ends = starts[1:] + [len(segments)]
+    lengths = {s: sum(seg.duration for seg in segments[s:e])
+               for s, e in zip(starts, ends, strict=True)}
+    frame = 1 / fps if fps else 0.0
+    for tr in transitions:
+        nxt = tr.after + 1
+        if nxt not in lengths or nxt == 0:
+            continue
+        prev = max(s for s in starts if s < nxt)
+        d = min(tr.duration_s, lengths[prev] / 2, lengths[nxt] / 2)
+        if fps:
+            d = int(d * fps + 1e-9) / fps
+        if d <= 0 or d < 2 * frame:
+            continue
+        out[nxt] = d
     return out

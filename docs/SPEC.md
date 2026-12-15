@@ -46,6 +46,7 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 18. Speechless stretches are kept as scenes within the mood's `scene_min_s`–`scene_max_s`, never trimmed as silence; a video with no speech at all makes a Reel from rules alone (replaces "no speech" in item 10 for multi-clip and scenery moods).
 19. With no usable face (none, or smaller than `framing.min_face_px`) the frame holds steady or drifts slowly; it never jumps between faces.
 20. Each mood's motion stays in its bounds (serene drift 1.02–1.05×, crisp emphasis zooms 1.08–1.14×), transitions shorten the Reel by their overlap with captions still in sync, and every graphic stays inside the safe zone.
+21. Moods `serene`, `crisp`, `calm`, `playful` (`--mood`); `--title "..."` adds a title card (the job keeps it; `rerun --title ""` removes it). Only one caption is on screen at a time, and no caption stays up across a jump (another clip, a scene, the hook's end). Playful accents: at most `graphics.accents_per_min` in any minute, spaced evenly.
 
 ## Decisions
 | Decision | Why | Date |

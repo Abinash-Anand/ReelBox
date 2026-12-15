@@ -1,6 +1,6 @@
 # Feature: themes (moods with motion, transitions and graphics)
 
-Status: approved (user delegated all decisions, 2026-12-15)
+Status: built (2026-12-15); approved by delegation the same day
 Spec link: `docs/SPEC.md`, new acceptance items; `docs/TASKLIST.md` Phase 5
 
 ## Goal
@@ -48,6 +48,16 @@ graphics, from four moods: `serene`, `crisp`, `calm`, `playful`.
 3. Serene drift stays within 1.02–1.05×; crisp micro-zooms within 1.08–1.14× -> `tests/test_frame.py`
 4. Title card and markers stay inside the safe zone at every resolution -> `tests/test_render.py`
 5. Playful accents never exceed their cap per minute -> `tests/test_plan.py`
+
+## As built
+- "Max zooms per minute" is `motion.zoom_every_s` (one punch-in per N seconds), as before.
+- Key points (`EditPlan.emphasis`): the hook's first caption, questions, exclamations, numbers.
+  They get `zoom_scale_max` and, with `graphics.callouts`, the callout bar.
+- Drift is continuous within a piece and turns at the range ends; pieces alternate push-in and
+  pull-out. `drift: scenery` moves scenes and no-face clips only; `all` moves everything.
+- Accents: the first word with a digit, else the longest word of `accent_min_letters`+; kept
+  at least 60 / `accents_per_min` s apart. A caption too wide to pop keeps its highlight only.
+- ffmpeg `fadeblack` is not fully black at the middle of a dip (about a third of full level).
 
 ## Out of scope
 - Music, sound effects, stickers or images; user-drawn graphics; colour grading.

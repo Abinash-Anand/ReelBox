@@ -1,4 +1,5 @@
-# Mood "crisp": fast, punchy Reels. Only what's listed here overrides ../style.yaml.
+# Mood "crisp": explainers and talks. Tight cuts, emphasis micro-zooms, hard cuts,
+# a callout marker on key points. Only what's listed here overrides ../style.yaml.
 pacing:
   max_pause_ms: 250
   sentence_pause_ms: 380
@@ -10,8 +11,16 @@ captions:
   max_chars: 16
   max_duration_s: 2.0
 
-framing:
-  zoom_scale: 1.12
+motion:
+  zoom_scale_min: 1.08
+  zoom_scale_max: 1.14
   zoom_every_s: 4
   zoom_hold_s: 1.5
   zoom_ramp_s: 0.2
+  drift: "off"
+
+transitions:
+  kind: cut
+
+graphics:
+  callouts: true
