@@ -1,6 +1,6 @@
 # Feature: tuning harness
 
-Status: draft
+Status: approved (user delegated all decisions, 2026-12-15)
 Spec link: `docs/SPEC.md`, new acceptance items (added in Phase 0); `docs/TASKLIST.md` Phase 2
 
 ## Goal

@@ -1,6 +1,6 @@
 # Feature: themes (moods with motion, transitions and graphics)
 
-Status: draft (title text source waits on decision D3 in `docs/TASKLIST.md`)
+Status: approved (user delegated all decisions, 2026-12-15)
 Spec link: `docs/SPEC.md`, new acceptance items; `docs/TASKLIST.md` Phase 5
 
 ## Goal

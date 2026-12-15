@@ -1,6 +1,6 @@
 # Feature: multi-clip assembly and general video
 
-Status: draft (watch-folder grouping waits on decision D4 in `docs/TASKLIST.md`)
+Status: approved (user delegated all decisions, 2026-12-15)
 Spec link: `docs/SPEC.md`, new acceptance items; `docs/TASKLIST.md` Phase 4
 
 ## Goal

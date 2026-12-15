@@ -7,17 +7,17 @@ small fixes don't.
 - Status: `[ ]` todo · `[~]` in progress (only one at a time) · `[x]` done and committed with passing tests.
 - Where things go: scope and acceptance checks in `docs/SPEC.md`; the current task in `.claude/docs/HANDOFF.md`; findings and every tuning iteration (kept or reverted) in `.claude/docs/MEMO.md`. This file holds only the plan and its ticks.
 
-## Open decisions (user)
-- [ ] D1. Confirm the phase order below.
-- [ ] D2. Default output format for `watch`, `rerun` and scripts: resolution (1080p, 2K, 4K) and fps (30, 60, source). Proposed: 1080p, source fps capped at 60.
-- [ ] D3. Text for title cards ("Stuttgart · Winter"): from a `--title` flag, or suggested by the model from the transcript (none for speechless clips)?
-- [ ] D4. Multi-clip in the watch folder: is a subfolder dropped in = one multi-clip Reel?
-- [ ] D5. Upload 3–4 "Stuttgart in winter" clips for the serene test batch.
+## Decisions (user delegated them on 2026-12-15; recorded in SPEC)
+- [x] D1. Phase order as below.
+- [x] D2. Default output: 1080p at the source's fps, capped at 60.
+- [x] D3. Title-card text from `--title`.
+- [x] D4. A subfolder dropped into a watch folder = one multi-clip Reel.
+- [ ] D5. User's "Stuttgart in winter" clips: not uploaded yet. Stand-ins meanwhile: the hackathon talk split into parts, and generated speechless scenery clips.
 
 ## Phase 0: Housekeeping
-- [ ] Fix the mypy error in `tests/test_frame.py:103` (`list` passed where `Sequence` is wanted). Done when: `mypy src tests` is clean.
-- [ ] Make the pre-commit check `ruff check src tests && mypy src tests` (CLAUDE.md command table).
-- [ ] SPEC: move themes, multi-clip assembly, output formats and the tuning harness into scope, with acceptance checks taken from the feature docs.
+- [x] Fix the mypy error in `tests/test_frame.py:103` (`list` passed where `Sequence` is wanted). Done when: `mypy src tests` is clean.
+- [x] Make the pre-commit check `ruff check src tests && mypy src tests` (CLAUDE.md command table).
+- [x] SPEC: move themes, multi-clip assembly, output formats and the tuning harness into scope, with acceptance checks taken from the feature docs.
 - [x] PR [#3](https://github.com/Abinash-Anand/ReelBox/pull/3) merged (user).
 - [ ] Default branch renamed to `main` (user, GitHub settings).
 

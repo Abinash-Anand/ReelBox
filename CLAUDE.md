@@ -10,7 +10,7 @@ A personal CLI studio that turns raw talking-head recordings into captioned vert
 | Test one file | `pytest -q --tb=short <file>` |
 | Test all (fast; skips real-model tests) | `pytest -q --tb=short 2>&1 \| tail -20` |
 | Real-model tests (downloads Whisper `tiny`) | `pytest -q --tb=short -m slow 2>&1 \| tail -20` |
-| Lint and type check (run before every commit, chained with `&&`) | `ruff check src tests && mypy src` |
+| Lint and type check (run before every commit, chained with `&&`) | `ruff check src tests && mypy src tests` |
 
 ## Path table
 | Purpose | Path |

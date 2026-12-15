@@ -15,12 +15,15 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 - M5 Hook and story: an LLM chooses the hook line and the strongest segment; rule-based fallback when the LLM fails.
 - Style guide (fonts, colours, margins, zoom frequency, pacing) in one YAML file, with two moods: `crisp` and `calm`.
 
-## In scope (milestone 6, started 2026-12-15 at the user's request)
+## In scope (milestone 6, started 2026-12-15 at the user's request; plan in `docs/TASKLIST.md`)
 - M6a Watch folder: `reelbox watch <folder>` makes a Reel from each new recording dropped into the folder, with the same flags and results as `reelbox run`.
+- M6b Tuning harness: `reelbox eval` scores a finished job and compares before/after (`docs/features/tuning-harness.md`).
+- M6c Output format: 1080p, 2K or 4K at 30, 60 or the source's fps (`docs/features/output-format.md`).
+- M6d Multi-clip and general video: several clips into one Reel; speechless scenery kept as scenes; no-face framing fallbacks (`docs/features/multi-clip.md`).
+- M6e Themes: moods `serene`, `crisp`, `calm`, `playful` drive pacing, motion, transitions and subtle graphics (`docs/features/themes.md`).
 
 ## Out of scope (ask before adding)
-- Tuning harness, more presets (rest of milestone 6).
-- GUI or web UI, cloud hosting, uploading to Instagram, multi-camera, b-roll, music, sound effects.
+- GUI or web UI, cloud hosting, uploading to Instagram, multi-camera sync, b-roll overlays, music, sound effects, colour grading.
 
 ## Acceptance criteria
 1. `reelbox run clip.mp4` writes a 1080×1920 H.264/AAC file to `out/`, and the job ends `done`.
@@ -36,6 +39,13 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 11. `reelbox watch <folder>` takes a video only after its size and modification time have stayed the same for `watch.settle_s`; files still being copied, hidden files and non-videos are left alone.
 12. In one watch session each file is handled once; it is handled again only if it changes. Recordings already made are skipped with one line; a failed one ends `needs_attention` and the watcher goes on with the next file. A recording whose Reel is made (or was already made) moves to `<folder>/<watch.done_folder>/` without overwriting anything, and its job points to the new path; failed recordings stay in the folder.
 13. `reelbox watch <folder> --once` handles what is in the folder, then exits (code 1 if any job needs attention); without `--once`, Ctrl+C stops it cleanly.
+14. `reelbox eval <job>` reports the hard checks of items 1, 4, 5, 6 and 8 as pass/fail plus soft metrics; evaluating the same job twice gives identical numbers; `--against <label>` marks each metric better, worse or same.
+15. `--resolution 1080p|2k|4k` gives 1080×1920, 1440×2560 or 2160×3840; `--fps 30|60|source` gives that rate (source capped at 60). Captions and safe zones sit at the same relative place at every size; audio and video lengths match within one frame.
+16. `reelbox run` in a terminal without format flags asks once for resolution and fps; `watch`, `rerun` and runs without a terminal never ask. A job keeps its format for reruns.
+17. `reelbox run a.mp4 b.mp4 c.mp4` makes one Reel from the clips in order; clips may differ in size, fps and rotation. A subfolder dropped into a watch folder becomes one multi-clip Reel.
+18. Speechless stretches are kept as scenes within the mood's `scene_min_s`–`scene_max_s`, never trimmed as silence; a video with no speech at all makes a Reel from rules alone (replaces "no speech" in item 10 for multi-clip and scenery moods).
+19. With no usable face (none, or smaller than `framing.min_face_px`) the frame holds steady or drifts slowly; it never jumps between faces.
+20. Each mood's motion stays in its bounds (serene drift 1.02–1.05×, crisp emphasis zooms 1.08–1.14×), transitions shorten the Reel by their overlap with captions still in sync, and every graphic stays inside the safe zone.
 
 ## Decisions
 | Decision | Why | Date |
@@ -56,6 +66,11 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 | The LLM picks sentence numbers only (hook, then kept sentences in source order); the answer is cached per prompt and model | It can't rewrite or invent speech, and cuts stay between words | 2026-12-15 |
 | Speech test clips generated with espeak-ng (EN and DE) | No real recordings in the repo; real-voice checks happen on the laptop | 2026-12-15 |
 | Hook picker model: `deepseek-v4.1-flash-1017` on GWDG SAIA | Best of 4 tried on 4 EN/DE clips: valid JSON every time, strongest hooks, 4–19 s per answer; both Qwen models took 1–3 min or timed out | 2026-12-15 |
+| Phase order: housekeeping, peak fix, harness, output format, multi-clip, themes, then tuning loops (D1) | Each depends on the one before: tuning needs the harness, graphics need the output sizes | 2026-12-15 |
+| Default output 1080p at the source's fps, capped at 60 (D2) | Phone recordings are mostly 1080p; upscaling adds size, not detail | 2026-12-15 |
+| Title-card text comes from `--title` (D3) | Scenery has no speech to suggest a title, and the model never sees video | 2026-12-15 |
+| A subfolder dropped into a watch folder = one multi-clip Reel (D4) | Groups clips without any extra file; single files work as before | 2026-12-15 |
+| Until the user's Stuttgart clips arrive (D5), multi-clip is tuned on the hackathon talk split into parts plus generated speechless scenery clips | Real speech and framing from the user's own footage; scenery behaviour checked on stand-ins | 2026-12-15 |
 
 ## Open questions
 - A 10–15 s clip of the user talking, for the M4 face-framing test.

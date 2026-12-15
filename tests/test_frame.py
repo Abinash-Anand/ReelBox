@@ -99,7 +99,7 @@ def test_low_face_is_lifted_with_a_small_zoom(landscape: Path) -> None:
 
 def test_small_head_moves_do_not_move_the_frame() -> None:
     times = [i / 5 for i in range(40)]
-    xs = [500 + (8 if i % 2 else -8) for i in range(40)]  # 16 px jitter, crop 404 wide
+    xs = [500.0 + (8 if i % 2 else -8) for i in range(40)]  # 16 px jitter, crop 404 wide
     path = smooth_path(times, xs, [300.0] * 40, 404, FR)
     assert max(p.x for p in path) - min(p.x for p in path) < 1
 
