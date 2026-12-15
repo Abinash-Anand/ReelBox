@@ -266,6 +266,14 @@ class StoryPick(BaseModel):
     reason: str = ""
 
 
+class CachedPick(BaseModel):
+    """An LLM answer kept in the job folder (llm_pick.json) so reruns don't ask again."""
+
+    prompt_sha256: str = Field(min_length=64, max_length=64)
+    model: str
+    pick: StoryPick
+
+
 class CropBox(BaseModel):
     x: int = Field(ge=0)
     y: int = Field(ge=0)

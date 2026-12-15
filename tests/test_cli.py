@@ -5,7 +5,8 @@ import pytest
 from conftest import FakeTranscriber
 from reelbox import cli
 from reelbox.cli import main
-from reelbox.contracts import JobStatus
+from reelbox.contracts import EditPlan, JobStatus, Word
+from reelbox.llm import LLMError
 from reelbox.store import list_jobs, load_job
 
 
@@ -14,6 +15,7 @@ def fake_whisper(monkeypatch: pytest.MonkeyPatch) -> FakeTranscriber:
     fake = FakeTranscriber()
     monkeypatch.setattr(cli, "make_transcriber", lambda style: fake)
     monkeypatch.setattr(cli, "make_face_detector", lambda style: None)
+    monkeypatch.setattr(cli, "make_llm", lambda style: None)  # never call a real API
     return fake
 
 
@@ -153,3 +155,82 @@ def test_rerun_from_render_without_plan_explains_what_to_do(
     assert _run(tmp_path, "rerun", job.id, "--from", "render") == 1
     job = load_job(tmp_path / "jobs", job.id)
     assert "edit_plan.json is missing" in job.message and "--from plan" in job.message
+
+
+THREE_SENTENCES = [
+    Word(text=t, start=s, end=s + 0.3, probability=0.9)
+    for t, s in [("We", 0.3), ("start.", 0.7), ("Then", 1.8), ("more.", 2.2),
+                 ("Big", 3.3), ("news!", 3.7)]
+]
+
+
+class FakeLLM:
+    def __init__(self, *answers: dict[str, object] | Exception) -> None:
+        self.answers = list(answers)
+        self.calls = 0
+
+    def chat_json(self, system: str, user: str, model: str | None = None) -> dict[str, object]:
+        self.calls += 1
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def _plan(tmp_path: Path, job_id: str) -> EditPlan:
+    text = (tmp_path / "jobs" / job_id / "edit_plan.json").read_text()
+    return EditPlan.model_validate_json(text)
+
+
+def test_llm_hook_goes_first_and_its_answer_is_reused(
+    clips: dict[str, Path], tmp_path: Path, fake_whisper: FakeTranscriber,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_whisper.words = THREE_SENTENCES
+    llm = FakeLLM({"hook": [2], "keep": [0], "reason": "news first"},
+                  {"hook": [1], "keep": [], "reason": "again"})
+    monkeypatch.setattr(cli, "make_llm", lambda style: llm)
+    assert _run(tmp_path, "run", str(clips["ok"])) == 0
+    [job] = list_jobs(tmp_path / "jobs")
+    plan = _plan(tmp_path, job.id)
+    assert plan.source == "llm" and plan.hook is not None and plan.hook.start > 3.0
+    assert plan.segments[0].start == plan.hook.start
+    assert (tmp_path / "jobs" / job.id / "llm_pick.json").is_file()
+    assert job.warnings == []
+
+    assert _run(tmp_path, "rerun", job.id, "--from", "plan") == 0
+    assert llm.calls == 1  # cached answer reused
+    assert _run(tmp_path, "rerun", job.id, "--from", "plan", "--refresh-llm") == 0
+    assert llm.calls == 2
+    assert _plan(tmp_path, job.id).hook.start < 3.0  # type: ignore[union-attr]
+
+
+def test_llm_failure_falls_back_to_rules_with_a_warning(
+    clips: dict[str, Path], tmp_path: Path, fake_whisper: FakeTranscriber,
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake_whisper.words = THREE_SENTENCES
+    llm = FakeLLM(LLMError("The model API did not answer after 4 tries (HTTP 503)."))
+    monkeypatch.setattr(cli, "make_llm", lambda style: llm)
+    assert _run(tmp_path, "run", str(clips["ok"])) == 0
+    [job] = list_jobs(tmp_path / "jobs")
+    assert job.status is JobStatus.DONE
+    assert _plan(tmp_path, job.id).source == "rules"
+    assert any("HTTP 503" in w and "without a hook" in w for w in job.warnings)
+    assert not (tmp_path / "jobs" / job.id / "llm_pick.json").exists()
+    assert "without a hook" in capsys.readouterr().out
+
+
+def test_bad_pick_and_missing_key_fall_back(
+    clips: dict[str, Path], tmp_path: Path, fake_whisper: FakeTranscriber,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_whisper.words = THREE_SENTENCES
+    monkeypatch.setattr(cli, "make_llm", lambda style: FakeLLM({"hook": [7]}))
+    assert _run(tmp_path, "run", str(clips["ok"])) == 0
+    [job] = list_jobs(tmp_path / "jobs")
+    assert any("sentence 7" in w for w in job.warnings)
+    monkeypatch.setattr(cli, "make_llm", lambda style: None)
+    assert _run(tmp_path, "rerun", job.id, "--from", "plan") == 0
+    job = load_job(tmp_path / "jobs", job.id)
+    assert any("GWDG_API_KEY is not set" in w for w in job.warnings)

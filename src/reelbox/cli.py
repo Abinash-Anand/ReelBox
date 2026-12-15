@@ -3,25 +3,29 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from reelbox.config import load_style
 from reelbox.contracts import (
+    CachedPick,
     EditPlan,
     Framing,
     Job,
     JobStatus,
     StageError,
     StageRecord,
+    StoryPick,
     Style,
     Transcript,
     utc_now,
 )
+from reelbox.llm import LLMClient, LLMError
 from reelbox.stages import frame, ingest, plan, render, transcribe
 from reelbox.store import job_dir, list_jobs, load_artifact, load_job, save_artifact, save_job
 
@@ -35,6 +39,7 @@ class StageContext:
     style: Style
     out_dir: Path = DEFAULT_OUT_DIR
     preview: bool = False
+    refresh_llm: bool = False
 
     def folder(self, job: Job) -> Path:
         return job_dir(self.jobs_root, job.id)
@@ -49,6 +54,11 @@ def make_face_detector(style: Style) -> frame.FaceDetector | None:
     """Tests replace this; None means a plain centre crop."""
     model = Path(style.base_dir) / style.framing.face_model
     return frame.YuNetDetector(model, style.framing.min_confidence)
+
+
+def make_llm(style: Style) -> LLMClient | None:
+    """Tests replace this; None means no API key is set."""
+    return LLMClient.from_env(style.llm)
 
 
 # A stage does its work and returns warnings to show the user.
@@ -77,9 +87,58 @@ def _load[M: BaseModel](folder: Path, name: str, model: type[M], stage: str) -> 
 def _stage_plan(job: Job, ctx: StageContext) -> list[str]:
     folder = ctx.folder(job)
     transcript = _load(folder, transcribe.TRANSCRIPT_FILE, Transcript, "transcribe")
-    result = plan.plan_edit(transcript, ctx.style.pacing, ctx.style.captions)
+    rules = plan.plan_edit(transcript, ctx.style.pacing, ctx.style.captions)
+    result, notes = (None, []) if not ctx.style.llm.enabled else _story_plan(
+        folder, transcript, ctx
+    )
+    if result is None:
+        result = rules
     save_artifact(folder, plan.PLAN_FILE, result.plan)
-    return result.warnings
+    return notes + result.warnings
+
+
+def _story_plan(
+    folder: Path, transcript: Transcript, ctx: StageContext
+) -> tuple[plan.PlanResult | None, list[str]]:
+    """Ask the LLM for the hook and story (or reuse its cached answer).
+
+    Returns None and a warning when the rule plan must be used instead.
+    """
+    style = ctx.style
+    sentences = plan.split_sentences(transcript.words)
+    if len(sentences) < 2:
+        return None, []  # nothing to choose between
+    system, user = plan.story_prompt(transcript, sentences, style.pacing)
+    model = style.llm.plan_model
+    digest = hashlib.sha256("\0".join([model, system, user]).encode()).hexdigest()
+    pick: StoryPick | None = None
+    if not ctx.refresh_llm and (folder / plan.PICK_FILE).is_file():
+        try:
+            cached = load_artifact(folder, plan.PICK_FILE, CachedPick)
+        except (ValueError, OSError):
+            cached = None
+        if cached is not None and cached.prompt_sha256 == digest:
+            pick = cached.pick
+    fallback = "Kept the recording's order, without a hook."
+    fresh = pick is None
+    if pick is None:
+        client = make_llm(style)
+        if client is None:
+            return None, [f"{style.llm.api_key_env} is not set, so no hook was picked. {fallback}"]
+        try:
+            pick = StoryPick.model_validate(client.chat_json(system, user))
+        except LLMError as err:
+            return None, [f"Picking the hook failed: {err} {fallback}"]
+        except ValidationError:
+            return None, [f"The model's hook pick was not in the expected form. {fallback}"]
+    try:
+        result = plan.plan_story(transcript, style.pacing, style.captions, pick)
+    except plan.PickError as err:
+        return None, [f"The model's hook pick can't be used: {err} {fallback}"]
+    if fresh:
+        record = CachedPick(prompt_sha256=digest, model=model, pick=pick)
+        save_artifact(folder, plan.PICK_FILE, record)
+    return result, []
 
 
 def _stage_frame(job: Job, ctx: StageContext) -> list[str]:
@@ -182,6 +241,7 @@ def _context(args: argparse.Namespace) -> StageContext:
     return StageContext(
         jobs_root=args.jobs_dir, style=load_style(args.style), out_dir=args.out_dir,
         preview=getattr(args, "preview", False),
+        refresh_llm=getattr(args, "refresh_llm", False),
     )
 
 
@@ -259,6 +319,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="make a new version even if this recording was already done")
     run.add_argument("--preview", action="store_true",
                      help="fast low-resolution render into the job folder")
+    run.add_argument("--refresh-llm", action="store_true",
+                     help="ask the model again instead of reusing its saved answer")
     run.set_defaults(func=cmd_run)
 
     rerun = sub.add_parser("rerun", help="run a job again, optionally from one stage")
@@ -266,6 +328,8 @@ def build_parser() -> argparse.ArgumentParser:
     rerun.add_argument("--from", dest="from_stage", choices=STAGE_NAMES, default=None)
     rerun.add_argument("--preview", action="store_true",
                        help="fast low-resolution render into the job folder")
+    rerun.add_argument("--refresh-llm", action="store_true",
+                       help="ask the model again instead of reusing its saved answer")
     rerun.set_defaults(func=cmd_rerun)
 
     status = sub.add_parser("status", help="list jobs and their status")
