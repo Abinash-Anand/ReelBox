@@ -1,21 +1,43 @@
 """Small client for an OpenAI-compatible chat API (GWDG / SAIA by default).
 
-Today only text goes out (GWDG may also get media: SPEC, GWDG first). The API key is
-read from the environment variable named in the style guide and is never written anywhere.
+Text, stills and short clips go out (GWDG first: SPEC). The API key is read from the
+environment variable named in the style guide and is never written anywhere. Every answer
+is kept in the job folder (`ask_cached`).
 """
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
 import re
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal, Protocol
 
-from reelbox.contracts import LLMStyle
+from reelbox.contracts import CachedAnswer, LLMStyle
+from reelbox.store import load_artifact, save_artifact
+
+ANSWERS_DIR = "llm"  # in the job folder
+
+
+@dataclass(frozen=True)
+class Attachment:
+    """A still (JPEG) or a short clip (MP4) sent with the question."""
+
+    kind: Literal["image", "video"]
+    data: bytes
+
+    def part(self) -> dict[str, Any]:
+        encoded = base64.b64encode(self.data).decode()
+        if self.kind == "image":
+            return {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{encoded}"}}
+        return {"type": "video_url", "video_url": {"url": f"data:video/mp4;base64,{encoded}"}}
 
 # (url, body, headers, timeout_s) -> response body. Raises urllib errors like urlopen does.
 Transport = Callable[[str, bytes, dict[str, str], float], bytes]
@@ -116,14 +138,20 @@ class LLMClient:
             f"The model API did not answer after {self.style.max_retries + 1} tries ({last})."
         )
 
-    def chat_json(self, system: str, user: str, model: str | None = None) -> dict[str, Any]:
-        """Ask the model and return the JSON object in its answer."""
+    def chat_json(
+        self, system: str, user: str, model: str | None = None,
+        attachments: Sequence[Attachment] = (),
+    ) -> dict[str, Any]:
+        """Ask the model (with stills or clips attached) and return the JSON in its answer."""
+        content: str | list[dict[str, Any]] = user
+        if attachments:
+            content = [{"type": "text", "text": user}, *(a.part() for a in attachments)]
         payload = {
             "model": model or self.style.plan_model,
             "temperature": self.style.temperature,
             "messages": [
                 {"role": "system", "content": system},
-                {"role": "user", "content": user},
+                {"role": "user", "content": content},
             ],
         }
         data = self._post(payload)
@@ -134,3 +162,39 @@ class LLMClient:
         if not isinstance(content, str):
             raise LLMError("The model API's answer had no text in it.")
         return extract_json(content)
+
+
+class Asker(Protocol):
+    """What `ask_cached` needs: LLMClient, or a fake in tests."""
+
+    def chat_json(self, system: str, user: str, model: str | None = None,
+                  attachments: Sequence[Attachment] = ()) -> dict[str, Any]: ...
+
+
+def ask_cached(
+    client: Asker | None, folder: Path, name: str, system: str, user: str, model: str,
+    attachments: Sequence[Attachment] = (), refresh: bool = False,
+) -> dict[str, Any] | None:
+    """The model's JSON answer, from `<folder>/llm/<name>.json` while the model, prompt and
+    media are unchanged, else asked now and saved. None when there is no client and no
+    saved answer. Raises LLMError when asking fails."""
+    digest = hashlib.sha256()
+    for part in (model, system, user):
+        digest.update(part.encode() + b"\0")
+    for a in attachments:
+        digest.update(a.kind.encode() + hashlib.sha256(a.data).digest())
+    key = digest.hexdigest()
+    rel = f"{ANSWERS_DIR}/{name}.json"
+    if not refresh and (folder / rel).is_file():
+        try:
+            saved = load_artifact(folder, rel, CachedAnswer)
+        except (ValueError, OSError):
+            saved = None
+        if saved is not None and saved.prompt_sha256 == key:
+            return saved.answer
+    if client is None:
+        return None
+    answer = client.chat_json(system, user, model, attachments)
+    (folder / ANSWERS_DIR).mkdir(parents=True, exist_ok=True)
+    save_artifact(folder, rel, CachedAnswer(prompt_sha256=key, model=model, answer=answer))
+    return answer

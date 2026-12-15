@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -359,6 +359,14 @@ class LLMStyle(BaseModel):
     temperature: float = Field(ge=0, le=2)
     timeout_s: float = Field(gt=0)
     max_retries: int = Field(ge=0)
+    # Media for the models (GWDG first, SPEC): stills to the vision model, short low-res
+    # clips to the video model.
+    vision_model: str = "gemma-4-31b-it"
+    video_model: str = "glm-5.3-flash"
+    frame_height: int = Field(default=512, ge=64)  # stills sent at this height
+    clip_height: int = Field(default=360, ge=64)  # clips sent at this height...
+    clip_fps: float = Field(default=4.0, gt=0)  # ...and frame rate, without sound
+    clip_max_s: float = Field(default=6.0, gt=0)  # longest clip sent
 
 
 class WatchStyle(BaseModel):
@@ -472,6 +480,15 @@ class StoryPick(BaseModel):
     hook: list[int] = Field(min_length=1)
     keep: list[int] = Field(default_factory=list)
     reason: str = ""
+
+
+class CachedAnswer(BaseModel):
+    """Any model answer kept in the job folder (llm/<name>.json): reused while the model,
+    prompt and attached media are unchanged; --refresh-llm asks again."""
+
+    prompt_sha256: str = Field(min_length=64, max_length=64)
+    model: str
+    answer: dict[str, Any]
 
 
 class CachedPick(BaseModel):

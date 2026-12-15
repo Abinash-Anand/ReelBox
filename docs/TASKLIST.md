@@ -70,8 +70,8 @@ video, audio models); the laptop (RTX 3050 Ti 4 GB, 16 GB RAM) does only what GW
 - [x] `--brief "..."`: focus and vibe in the user's words, sent to the story model (a new brief asks again; the same one reuses the saved answer).
 
 ## Phase 8: GWDG as the AI backend
-- [ ] Find the GWDG transcription models (`/v1/audio/transcriptions` exists) and compare them with local Whisper medium on EN and DE; keep local as the fallback.
-- [ ] Media client in `llm.py`: images and short low-res clips to the vision and video models, cached in the job folder like every answer.
+- [x] GWDG transcription: only `whisper-large-v3` works (other names give garbage) and it returns no word times (one segment per ~10 s), so local Whisper stays for timing; GWDG's text is a second opinion for caption proofreading (Phase 10).
+- [x] Media client: `media.proxy_still/proxy_clip`, `llm.Attachment`, `llm.ask_cached` (answers in `jobs/<id>/llm/<name>.json`); `llm.vision_model` gemma-4-31b-it, `llm.video_model` glm-5.3-flash.
 
 ## Phase 9: Clean voice
 - [ ] Noise and room-echo removal, even tone across clips; headroom for an Instagram song.

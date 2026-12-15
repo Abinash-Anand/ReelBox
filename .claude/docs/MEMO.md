@@ -53,6 +53,8 @@ Add an entry only after it has been run and seen to work. Format: `[area] sympto
 - [plan] `--length 20` on Stuttgart gave 16.6 s -> 5 crossfades of 0.7 s overlap the pieces -> `_stage_plan` grows the scene budget until the length as seen is reached (speech is picked once, so the model isn't asked again).
 - [plan] talk `--length 30` gave 21–23 s and dropped a sentence -> the model saw sentence lengths with uncut pauses -> the prompt gives played lengths and asks for 80–100% of the limit; on overshoot the sentence whose removal leaves the Reel fullest goes (26 s).
 - [plan] a 0.62 s caption ("in deep sleep") before the dip after the hook -> the dip's overlap shortened it -> `plan_transitions` shortens a transition to leave the last caption `min_duration_s`, or makes it a cut.
+- [gwdg] `/v1/audio/transcriptions`: `whisper-large-v3` is the only working model name (others return Hindi-looking garbage, no error); `verbose_json` + `timestamp_granularities[]=word` gives segments only, no words.
+- [gwdg] media in chat: OpenAI parts `image_url` (data:image/jpeg;base64) and `video_url` (data:video/mp4;base64) both work; models wrap JSON in ``` fences (extract_json copes). The MP4 must be fragmented when written to a pipe (`-movflags frag_keyframe+empty_moov`).
 
 ## Tuning log
 | Date | Parameter | From -> to | Score (train / held-out) | Kept? |

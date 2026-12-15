@@ -587,3 +587,36 @@ def grab_frame(path: Path, t: float, width: int, height: int) -> NDArray[np.uint
         detail = result.stderr.decode(errors="replace").strip()[-200:] or "no frame there"
         raise StageError(f"Couldn't read the frame at {t:.2f} s of {path.name}: {detail}")
     return np.frombuffer(result.stdout[:size], dtype=np.uint8).reshape(height, width, 3)
+
+
+def proxy_still(path: Path, t: float, height: int) -> bytes:
+    """A JPEG of the video at `t` seconds, `height` pixels high, for a vision model."""
+    cmd = [
+        _require("ffmpeg"), "-hide_banner", "-loglevel", "error", "-ss", f"{max(0.0, t):.3f}",
+        "-i", str(path), "-frames:v", "1", "-vf", f"scale=-2:{height}", "-q:v", "4",
+        "-f", "image2", "-c:v", "mjpeg", "-",
+    ]
+    return _media_bytes(cmd, f"a still of {path.name}")
+
+
+def proxy_clip(path: Path, start: float, duration: float, height: int, fps: float) -> bytes:
+    """A small silent MP4 of part of the video, for a video model."""
+    cmd = [
+        _require("ffmpeg"), "-hide_banner", "-loglevel", "error", "-ss", f"{max(0.0, start):.3f}",
+        "-t", f"{duration:.3f}", "-i", str(path), "-vf", f"scale=-2:{height},fps={fps:g}",
+        "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-pix_fmt", "yuv420p",
+        "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "-",
+    ]
+    return _media_bytes(cmd, f"a clip of {path.name}")
+
+
+def _media_bytes(cmd: list[str], what: str) -> bytes:
+    try:
+        result = subprocess.run(cmd, capture_output=True, timeout=FFPROBE_TIMEOUT_S * 4,
+                                check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise StageError(f"Making {what} timed out.") from exc
+    if result.returncode != 0 or not result.stdout:
+        tail = result.stderr.decode(errors="replace").strip().splitlines()[-1:] or ["no output"]
+        raise StageError(f"Making {what} failed: {tail[0]}")
+    return result.stdout

@@ -62,3 +62,10 @@ def test_momentary_loudness_and_frame_grab(clips: dict[str, Path]) -> None:
     assert len(full) == len(timeline) and full[40][2] == pytest.approx(full[40][1], abs=1.0)
     frame = media.grab_frame(clips["ok"], 2.0, 64, 36)
     assert frame.shape == (36, 64, 3)
+
+
+def test_proxy_still_and_clip_for_the_models(clips: dict[str, Path]) -> None:
+    still = media.proxy_still(clips["ok"], 1.0, 128)
+    assert still[:2] == b"\xff\xd8"  # JPEG
+    clip = media.proxy_clip(clips["ok"], 0.5, 2.0, 120, 4)
+    assert b"ftyp" in clip[:64]

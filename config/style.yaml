@@ -112,6 +112,12 @@ llm:
   temperature: 0.2
   timeout_s: 90
   max_retries: 3
+  vision_model: gemma-4-31b-it   # stills: fastest of 3 tried (2 s), sensible scores (MEMO)
+  video_model: glm-5.3-flash     # short clips: 4 s for 3 s of video; qwen3.8-27b took 7 s
+  frame_height: 512
+  clip_height: 360
+  clip_fps: 4
+  clip_max_s: 6
 
 render:
   resolution: 1080p        # default size: 1080p, 2k or 4k (reelbox run --resolution ...)
