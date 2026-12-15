@@ -8,7 +8,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from enum import StrEnum
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class StageError(Exception):
@@ -213,6 +213,14 @@ class LLMStyle(BaseModel):
 class WatchStyle(BaseModel):
     poll_interval_s: float = Field(gt=0)  # how often the folder is checked
     settle_s: float = Field(ge=0)  # a file must stay unchanged this long before it is used
+    done_folder: str  # subfolder that finished recordings move to; "" leaves them in place
+
+    @field_validator("done_folder")
+    @classmethod
+    def _plain_name(cls, value: str) -> str:
+        if value and (value in (".", "..") or any(ch in value for ch in "/\\:")):
+            raise ValueError(f"done_folder must be a plain folder name, not {value!r}")
+        return value
 
 
 class Style(BaseModel):

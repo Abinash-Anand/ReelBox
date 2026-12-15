@@ -80,3 +80,4 @@ render:
 watch:
   poll_interval_s: 2    # how often `reelbox watch` checks the folder
   settle_s: 5           # a recording must stop changing this long first (still being copied otherwise)
+  done_folder: done     # finished recordings move here (inside the watched folder); "" leaves them

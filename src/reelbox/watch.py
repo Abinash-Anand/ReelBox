@@ -74,3 +74,15 @@ class FolderWatcher:
     def settling(self) -> list[Path]:
         """Videos seen but not yet ready (still changing, or not unchanged long enough)."""
         return sorted(self._seen)
+
+
+def move_to_done(video: Path, done_dir: Path) -> Path:
+    """Move `video` into `done_dir` and return its new path. Never overwrites a file there:
+    a name already taken gets a number (talk.mp4 -> talk-2.mp4)."""
+    done_dir.mkdir(exist_ok=True)
+    target = done_dir / video.name
+    n = 2
+    while target.exists():
+        target = done_dir / f"{video.stem}-{n}{video.suffix}"
+        n += 1
+    return video.rename(target)

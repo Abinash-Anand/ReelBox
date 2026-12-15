@@ -325,14 +325,23 @@ def test_watch_once_makes_reels_and_reports_failures(
     out = capsys.readouterr().out
     assert "Finished: 1 ok, 2 need attention." in out
     assert fake_time.now >= 5  # waited for the files to settle (watch.settle_s)
+    # The finished recording moved to done/ and its job followed; failed ones stayed.
+    assert sorted(p.name for p in inbox.iterdir()) == [
+        "done", "notes.mp4", "readme.txt", "silent.mp4"]
+    assert jobs["talk"].source_path == str((inbox / "done" / "talk.mp4").resolve())
+    assert "Moved to done/talk.mp4" in out
 
-    # A second session skips what is made and does not make it again.
+    # A second session skips what is made; a re-dropped copy also goes to done/.
     (inbox / "silent.mp4").unlink()
     (inbox / "notes.mp4").unlink()
+    shutil.copy(clips["ok"], inbox / "talk.mp4")
     assert _run(tmp_path, "watch", str(inbox), "--once") == 0
     out = capsys.readouterr().out
     assert "Already made: talk" in out and "--new-version" not in out
     assert len(list_jobs(tmp_path / "jobs")) == 3
+    assert sorted(p.name for p in (inbox / "done").iterdir()) == ["talk-2.mp4", "talk.mp4"]
+    # The job keeps pointing at the first copy, so a rerun still finds it.
+    assert _run(tmp_path, "rerun", jobs["talk"].id, "--from", "render", "--preview") == 0
 
 
 def test_watch_picks_up_a_new_recording_and_stops_on_ctrl_c(
@@ -354,6 +363,21 @@ def test_watch_picks_up_a_new_recording_and_stops_on_ctrl_c(
     assert job.status is JobStatus.DONE and job.mood == "calm"
     out = capsys.readouterr().out
     assert "Watching" in out and out.count("New job") == 1 and "Stopped watching." in out
+
+
+def test_watch_can_leave_recordings_in_place(
+    clips: dict[str, Path], tmp_path: Path, fake_time: FakeTime
+) -> None:
+    style = tmp_path / "style.yaml"
+    text = (Path(cli.__file__).parents[2] / "config" / "style.yaml").read_text()
+    style.write_text(text.replace("done_folder: done", 'done_folder: ""'))
+    (tmp_path / "fonts").symlink_to(Path(cli.__file__).parents[2] / "config" / "fonts")
+    (tmp_path / "models").symlink_to(Path(cli.__file__).parents[2] / "config" / "models")
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    shutil.copy(clips["ok"], inbox / "talk.mp4")
+    assert _run(tmp_path, "--style", str(style), "watch", str(inbox), "--once", "--preview") == 0
+    assert [p.name for p in inbox.iterdir()] == ["talk.mp4"]
 
 
 def test_watch_needs_a_folder(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

@@ -1,6 +1,10 @@
 from pathlib import Path
 
-from reelbox.watch import FolderWatcher
+import pytest
+from pydantic import ValidationError
+
+from reelbox.contracts import WatchStyle
+from reelbox.watch import FolderWatcher, move_to_done
 
 
 class Clock:
@@ -70,3 +74,24 @@ def test_ready_files_come_in_name_order(tmp_path: Path) -> None:
     for name in ["b.mp4", "a.mkv", "c.webm"]:
         (tmp_path / name).write_bytes(b"x")
     assert [p.name for p in watcher.poll()] == ["a.mkv", "b.mp4", "c.webm"]
+
+
+def test_move_to_done_never_overwrites(tmp_path: Path) -> None:
+    done = tmp_path / "done"
+    first, second, third = (tmp_path / "talk.mp4", tmp_path / "x" / "talk.mp4",
+                            tmp_path / "y" / "talk.mp4")
+    for path, data in [(first, b"1"), (second, b"2"), (third, b"3")]:
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(data)
+    assert move_to_done(first, done) == done / "talk.mp4"
+    assert move_to_done(second, done) == done / "talk-2.mp4"
+    assert move_to_done(third, done) == done / "talk-3.mp4"
+    assert [(done / n).read_bytes() for n in ["talk.mp4", "talk-2.mp4", "talk-3.mp4"]] == [
+        b"1", b"2", b"3"]
+    assert not first.exists()
+
+
+@pytest.mark.parametrize("name", ["../elsewhere", "a/b", "..", "C:"])
+def test_done_folder_must_be_a_plain_name(name: str) -> None:
+    with pytest.raises(ValidationError, match="plain folder name"):
+        WatchStyle(poll_interval_s=2, settle_s=5, done_folder=name)

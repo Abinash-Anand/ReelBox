@@ -29,7 +29,7 @@ from reelbox.contracts import (
 from reelbox.llm import LLMClient, LLMError
 from reelbox.stages import frame, ingest, plan, render, transcribe
 from reelbox.store import job_dir, list_jobs, load_artifact, load_job, save_artifact, save_job
-from reelbox.watch import FolderWatcher
+from reelbox.watch import FolderWatcher, move_to_done
 
 DEFAULT_JOBS_DIR = Path("jobs")
 DEFAULT_OUT_DIR = Path("out")
@@ -294,6 +294,22 @@ _clock: Callable[[], float] = time.monotonic
 _sleep: Callable[[float], None] = time.sleep
 
 
+def _put_away(video: Path, done_dir: Path, jobs_root: Path) -> None:
+    """Move a finished recording into the done folder; jobs that read it follow it there."""
+    old = str(video.resolve())
+    try:
+        moved = move_to_done(video, done_dir)
+    except OSError as err:
+        print(f"  Couldn't move {video.name} to {done_dir.name}/ ({err.strerror or err}); "
+              "it stays where it is.")
+        return
+    for job in list_jobs(jobs_root):
+        if job.source_path == old:
+            job.source_path = str(moved.resolve())
+            save_job(jobs_root, job)
+    print(f"  Moved to {done_dir.name}/{moved.name}")
+
+
 def cmd_watch(args: argparse.Namespace) -> int:
     folder: Path = args.folder
     if not folder.is_dir():
@@ -319,6 +335,8 @@ def cmd_watch(args: argparse.Namespace) -> int:
                 except Exception as err:  # the job is saved as needs_attention; keep watching
                     print(f"  Failed unexpectedly: {err!r}. See: reelbox status")
                     code = 1
+                if code == 0 and settings.done_folder:
+                    _put_away(video, folder / settings.done_folder, args.jobs_dir)
                 made, failed = (made + 1, failed) if code == 0 else (made, failed + 1)
             if args.once and not watcher.settling:
                 break
