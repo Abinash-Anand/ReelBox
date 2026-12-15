@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import shutil
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
 
@@ -431,6 +431,39 @@ def zoom_expression(framing: Framing, segments: list[Segment]) -> str | None:
     return zoom if not drifts else f"({zoom})*(1+{'+'.join(drifts)})"
 
 
+# ffmpeg xfade transition for each kind of transition in the plan
+XFADE = {"crossfade": "fade", "dip": "fadeblack", "zoom": "zoomin", "whip": "smoothleft",
+         "blur": "hblur"}
+LEVEL_MIN_PIECE_S = 1.5  # shorter pieces give no reliable level
+LEVEL_DEADBAND_DB = 0.5  # smaller differences are left alone
+
+
+def match_levels(pieces: list[media.Piece], speech: list[bool], workdir: Path,
+                 style: Style) -> list[float]:
+    """Gain per piece (dB) that brings each speech piece to the speech pieces' median level,
+    at most `render.level_match_max_db`. Scenery, silent and short pieces get 0."""
+    levels: list[float | None] = []
+    for piece, spoken in zip(pieces, speech, strict=True):
+        length = sum(e - s for s, e in piece.segments)
+        if not spoken or not piece.has_audio or length < LEVEL_MIN_PIECE_S:
+            levels.append(None)
+            continue
+        stats = media.measure_cuts(media.piece_cuts([replace(piece, overlap=0.0)]), workdir,
+                                   style.render.fade_ms / 1000)
+        levels.append(None if media.is_silent(stats) else stats.integrated)
+    known = sorted(v for v in levels if v is not None)
+    if len(known) < 2:
+        return [0.0] * len(pieces)
+    median = known[len(known) // 2] if len(known) % 2 else (
+        known[len(known) // 2 - 1] + known[len(known) // 2]) / 2
+    cap = style.render.level_match_max_db
+    gains = []
+    for v in levels:
+        g = 0.0 if v is None else max(-cap, min(cap, median - v))
+        gains.append(round(g, 2) if abs(g) >= LEVEL_DEADBAND_DB else 0.0)
+    return gains
+
+
 def audio_style(plan: EditPlan, render: RenderStyle) -> RenderStyle:
     """Speech is levelled to `loudness_lufs`; a Reel without speech (no captions) keeps its
     background sound at `ambient_lufs`, so it stays soft under a song added in Instagram."""
@@ -604,6 +637,7 @@ def render(
     for old in job_dir.glob("crop*.cmd"):
         old.unlink()
     pieces = []
+    speech_pieces: list[bool] = []
     starts = piece_starts(segments, bounds)
     for n, (k, piece_segments) in enumerate(pieces_of(segments, bounds)):
         clip, clip_framing = clips[k], framings[k]
@@ -625,8 +659,9 @@ def render(
             zoom_expr=zoom_expression(clip_framing, piece_segments),
             zoom_anchor_y=clip_framing.face_target_y if clip_framing.path else 0.5,
             overlap=shift[starts[n]],
-            transition="fadeblack" if kinds.get(starts[n]) == "dip" else "fade",
+            transition=XFADE[kinds.get(starts[n], "crossfade")],
         ))
+        speech_pieces.append(any(s.kind == "speech" for s in piece_segments))
     if preview:
         encode = style.render.preview
     else:
@@ -639,6 +674,9 @@ def render(
         used = sorted({k for k, _ in pieces_of(segments, bounds)})
         upscaled = [w for k in used if (w := upscale_warning(framings[k], fmt, style))]
         warnings += upscaled[:1]
+    if plan.captions and style.render.level_match_max_db > 0:
+        gains = match_levels(pieces, speech_pieces, job_dir, style)
+        pieces = [replace(p, gain_db=g) for p, g in zip(pieces, gains, strict=True)]
     target = job_dir / PREVIEW_FILE if preview else out_path
     audio = audio_style(plan, style.render)
     voice = style.voice if plan.captions else None  # scenery keeps its natural sound
@@ -653,6 +691,7 @@ def render(
         render=audio,
         two_pass_loudness=not preview,
         voice=voice,
+        grade=style.grade,
     )
     if not preview:
         cuts = media.piece_cuts(pieces)

@@ -24,3 +24,11 @@ transitions:
   duration_ms: 300
   at_clip_changes: true
   after_hook: false
+
+grade:                # soft and warm: gentle contrast, lifted shadows
+  enabled: true
+  contrast: 0.97
+  saturation: 0.95
+  gamma: 1.05
+  temperature: 5900
+  vignette: 0.4

@@ -16,7 +16,14 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from reelbox.contracts import EncodeStyle, MediaInfo, RenderStyle, StageError, VoiceStyle
+from reelbox.contracts import (
+    EncodeStyle,
+    GradeStyle,
+    MediaInfo,
+    RenderStyle,
+    StageError,
+    VoiceStyle,
+)
 
 FFPROBE_TIMEOUT_S = 60
 
@@ -241,6 +248,7 @@ class Cut:
     start: float
     end: float
     overlap: float = 0.0  # seconds this cut crossfades with the one before it
+    gain_db: float = 0.0  # level matching between pieces, before the Reel is levelled
 
 
 def _audio_inputs(cuts: list[Cut], first_index: int) -> tuple[list[str], list[int | None]]:
@@ -275,6 +283,26 @@ def voice_filter(voice: VoiceStyle | None) -> str:
                      ":attack=10:release=150")
     if voice.presence_db != 0:
         steps.append(f"equalizer=f=3000:t=o:w=1.2:g={voice.presence_db:g}")
+    return ",".join(steps)
+
+
+NEUTRAL_KELVIN = 6500  # colortemperature leaves the picture as shot here
+
+
+def grade_filter(grade: GradeStyle | None) -> str:
+    """The colour grade chain ("" when off): tone and colour, warmth, sharpness, vignette."""
+    if grade is None or not grade.enabled:
+        return ""
+    steps = []
+    if (grade.contrast, grade.saturation, grade.brightness, grade.gamma) != (1, 1, 0, 1):
+        steps.append(f"eq=contrast={grade.contrast:g}:brightness={grade.brightness:g}"
+                     f":saturation={grade.saturation:g}:gamma={grade.gamma:g}")
+    if grade.temperature != NEUTRAL_KELVIN:
+        steps.append(f"colortemperature=temperature={grade.temperature:g}:pl=1")
+    if grade.sharpen > 0:
+        steps.append(f"unsharp=5:5:{grade.sharpen:g}:5:5:0")
+    if grade.vignette > 0:
+        steps.append(f"vignette=angle={grade.vignette:g}")
     return ",".join(steps)
 
 
@@ -313,9 +341,10 @@ def _join_audio(cuts: list[Cut], index: list[int | None], fade_s: float, end: st
             n = taken.get(i, 0)
             taken[i] = n + 1
             src = f"[in{i}_{n}]atrim=start={cut.start:.6f}:end={cut.end:.6f}"
+        gain = f",volume={cut.gain_db:.2f}dB" if abs(cut.gain_db) >= 0.01 else ""
         parts.append(
             f"{src},asetpts=PTS-STARTPTS,aresample=48000,"
-            f"aformat=sample_fmts=fltp:channel_layouts=stereo{fades}[a{j}]"
+            f"aformat=sample_fmts=fltp:channel_layouts=stereo{gain}{fades}[a{j}]"
         )
     runs: list[list[int]] = []  # cuts joined end to end; runs meet in crossfades
     for j, cut in enumerate(cuts):
@@ -452,11 +481,12 @@ class Piece:
     zoom_anchor_y: float = 0.5
     overlap: float = 0.0  # seconds this piece overlaps the one before it (a transition)
     transition: str = "fade"  # ffmpeg xfade name for that overlap: fade, or fadeblack (a dip)
+    gain_db: float = 0.0  # level matching: this piece's audio is raised or lowered by this
 
 
 def piece_cuts(pieces: list[Piece]) -> list[Cut]:
     """The audio of the pieces, in output order."""
-    return [Cut(p.path if p.has_audio else None, s, e, p.overlap if j == 0 else 0.0)
+    return [Cut(p.path if p.has_audio else None, s, e, p.overlap if j == 0 else 0.0, p.gain_db)
             for p in pieces for j, (s, e) in enumerate(p.segments)]
 
 
@@ -497,8 +527,9 @@ def render_reel(
     render: RenderStyle,
     two_pass_loudness: bool,
     voice: VoiceStyle | None = None,
+    grade: GradeStyle | None = None,
 ) -> Path:
-    """Cut, crop, scale, caption and loudness-level the clips into a vertical H.264/AAC file.
+    """Cut, crop, scale, grade, caption and loudness-level the clips into a vertical H.264/AAC file.
 
     Runs ffmpeg in `workdir`, so `captions_file`, `fonts_dir` and crop command files are
     relative to it. `select` keeps frames in source order, so each piece reads its own copy
@@ -524,7 +555,9 @@ def render_reel(
             )
             + f"scale={encode.width}:{encode.height}:flags={encode.scale_flags},setsar=1"
         )
-    finish = f"ass=filename={captions_file}:fontsdir={fonts_dir},format=yuv420p[vout]"
+    look = grade_filter(grade)
+    finish = (f"{look}," if look else "") + (
+        f"ass=filename={captions_file}:fontsdir={fonts_dir},format=yuv420p[vout]")
     if len(chains) == 1:
         video = chains[0] + "," + finish
     else:

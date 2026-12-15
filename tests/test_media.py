@@ -85,6 +85,18 @@ def test_voice_filter_builds_only_the_steps_turned_on() -> None:
     assert bare == ""
 
 
+def test_grade_filter_builds_only_the_steps_turned_on() -> None:
+    from reelbox.contracts import GradeStyle
+
+    assert media.grade_filter(None) == ""
+    assert media.grade_filter(GradeStyle(enabled=True)) == ""  # all neutral
+    assert media.grade_filter(GradeStyle(enabled=False, contrast=1.2)) == ""
+    warm = media.grade_filter(GradeStyle(enabled=True, temperature=5600, vignette=0.5))
+    assert warm == "colortemperature=temperature=5600:pl=1,vignette=angle=0.5"
+    punchy = media.grade_filter(GradeStyle(enabled=True, contrast=1.1, sharpen=0.6))
+    assert punchy.startswith("eq=contrast=1.1:") and punchy.endswith("unsharp=5:5:0.6:5:5:0")
+
+
 def test_voice_cleanup_runs_inside_the_loudness_pass(speech_clip: Path, tmp_path: Path) -> None:
     from reelbox.contracts import VoiceStyle
 

@@ -37,3 +37,11 @@ graphics:
   title_in_ms: 600
   title_hold_ms: 2600
   title_out_ms: 800
+
+grade:                # warm, a touch of depth, a soft vignette: evening light
+  enabled: true
+  contrast: 1.06
+  saturation: 1.08
+  gamma: 1.03
+  temperature: 5800
+  vignette: 0.45

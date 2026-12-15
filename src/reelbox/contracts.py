@@ -261,6 +261,9 @@ class RenderStyle(BaseModel):
     preview_max_fps: float = Field(gt=0)  # previews stay fast
     audio_bitrate: str
     loudness_lufs: float
+    # Speech pieces (a moved hook, another clip) are matched to their median level before the
+    # Reel is levelled, by at most this many dB (0 = off); pieces under 1.5 s are left.
+    level_match_max_db: float = Field(default=0.0, ge=0, le=12)
     # A Reel with no speech (scenery) keeps its background sound (wind, steps) this soft, under
     # a song added in Instagram; None levels it like speech.
     ambient_lufs: float | None = None
@@ -320,10 +323,14 @@ class MotionStyle(BaseModel):
         return self
 
 
+# dip = through black; zoom = push into the next shot; whip = a fast slide; blur = a soft smear
+TransitionKind = Literal["crossfade", "dip", "zoom", "whip", "blur"]
+
+
 class TransitionStyle(BaseModel):
     """How pieces meet. Only where the Reel jumps: between clips, and after a moved hook."""
 
-    kind: Literal["cut", "crossfade", "dip"] = "cut"  # dip = through black
+    kind: Literal["cut"] | TransitionKind = "cut"
     duration_ms: int = Field(default=400, ge=0)  # shortened to fit short pieces; tiny = a cut
     at_clip_changes: bool = True
     after_hook: bool = False
@@ -423,6 +430,19 @@ class VoiceStyle(BaseModel):
     presence_db: float = Field(default=0.0, ge=-12, le=12)  # lift around 3 kHz: clarity
 
 
+class GradeStyle(BaseModel):
+    """The colour grade, applied to the whole Reel before captions and graphics are drawn."""
+
+    enabled: bool = False
+    contrast: float = Field(default=1.0, ge=0.5, le=2.0)  # 1 = as shot
+    saturation: float = Field(default=1.0, ge=0.0, le=2.0)
+    brightness: float = Field(default=0.0, ge=-0.3, le=0.3)
+    gamma: float = Field(default=1.0, ge=0.5, le=2.0)  # above 1 lifts the shadows
+    temperature: float = Field(default=6500, ge=2000, le=12000)  # kelvin; lower = warmer
+    vignette: float = Field(default=0.0, ge=0.0, le=1.2)  # lens angle in radians; 0 = off
+    sharpen: float = Field(default=0.0, ge=0.0, le=1.5)  # unsharp luma amount; 0 = off
+
+
 class Style(BaseModel):
     """The style guide, loaded from config/style.yaml, with a mood's overrides merged in."""
 
@@ -436,6 +456,7 @@ class Style(BaseModel):
     transitions: TransitionStyle = Field(default_factory=TransitionStyle)
     graphics: GraphicsStyle = Field(default_factory=GraphicsStyle)
     voice: VoiceStyle = Field(default_factory=VoiceStyle)
+    grade: GradeStyle = Field(default_factory=GradeStyle)
     proofread: ProofreadStyle = Field(default_factory=ProofreadStyle)
     llm: LLMStyle
     watch: WatchStyle
@@ -473,11 +494,11 @@ class CaptionChunk(BaseModel):
 
 
 class Transition(BaseModel):
-    """A crossfade or dip between segments[after] and segments[after + 1]. The two overlap by
-    `duration_s`, so the Reel is that much shorter (render may shorten it to fit)."""
+    """A crossfade, dip, zoom, whip or blur between segments[after] and segments[after + 1].
+    The two overlap by `duration_s`, so the Reel is that much shorter (render may shorten it)."""
 
     after: int = Field(ge=0)
-    kind: Literal["crossfade", "dip"]
+    kind: TransitionKind
     duration_s: float = Field(gt=0)
 
 

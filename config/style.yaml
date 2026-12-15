@@ -79,7 +79,7 @@ motion:
 
 # Where the Reel jumps (another clip, or after a hook moved to the front).
 transitions:
-  kind: cut               # cut, crossfade, or dip (through black)
+  kind: cut               # cut, crossfade, dip (through black), zoom, whip or blur
   duration_ms: 400        # the pieces overlap this long, so the Reel gets shorter
   at_clip_changes: true
   after_hook: false
@@ -115,6 +115,17 @@ voice:
   compress_ratio: 2.5         # evens loud and soft words...
   compress_threshold_db: -24  # ...above this level
   presence_db: 2              # a little lift around 3 kHz for clarity
+
+# The colour grade, applied before captions so the text keeps its own colours. Moods set it.
+grade:
+  enabled: false
+  contrast: 1.0       # eq contrast; 1 = as shot
+  saturation: 1.0
+  brightness: 0.0
+  gamma: 1.0          # above 1 lifts the shadows
+  temperature: 6500   # kelvin; lower = warmer, 6500 = as shot
+  vignette: 0.0       # lens angle in radians (0.5 subtle, 0.8 strong); 0 = off
+  sharpen: 0.0        # unsharp amount on luma; 0 = off
 
 # GWDG proofreads the transcript: misheard names and terms are fixed, one word for one word
 # (timing kept). The second opinion sends the audio to GWDG Whisper (whisper-large-v3).
@@ -158,6 +169,7 @@ render:
   preview_max_fps: 30      # previews stay quick to make
   audio_bitrate: 320k      # AAC overshoots peaks less at higher bitrates (MEMO)
   loudness_lufs: -14
+  level_match_max_db: 6    # speech pieces meet at one level (jumps were 2-4 dB apart)
   ambient_lufs: -30        # a Reel with no speech: wind and steps stay soft under an Instagram song
   true_peak_db: -1.0       # checked on the encoded file, after AAC
   loudness_tolerance: 1.0  # integrated loudness may miss loudness_lufs by this much

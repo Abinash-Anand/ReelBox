@@ -435,6 +435,43 @@ def test_crossfade_shortens_the_render_and_keeps_audio_in_step(
         assert "Dialogue: 0,0:00:00.00,0:00:01.10," in ass  # "Blue first" makes way for it
 
 
+def test_zoom_whip_and_blur_transitions_render(red_then_blue: Path, tmp_path: Path) -> None:
+    framing = Framing(
+        source_width=640, source_height=360, crop=CropBox(x=218, y=0, width=202, height=360)
+    )
+    for kind in ("zoom", "whip", "blur"):
+        plan = EditPlan(
+            segments=[Segment(start=4.0, end=5.5), Segment(start=0.5, end=2.0)],
+            captions=[chunk(4.0, 5.4, "Blue first"), chunk(0.6, 1.9, "then red")],
+            hook=Segment(start=4.0, end=5.5),
+            transitions=[Transition(after=0, kind=kind, duration_s=0.5)],
+        )
+        result = render(tmp_path / kind, red_then_blue, plan, framing, FAST,
+                        tmp_path / "x.mp4", preview=True)
+        info = media.probe(Path(result.output.path))
+        assert info.duration_s == pytest.approx(2.5, abs=0.1)
+        early = media.grab_frame(Path(result.output.path), 0.3, 54, 96)[5, 27].astype(int)
+        late = media.grab_frame(Path(result.output.path), 2.2, 54, 96)[5, 27].astype(int)
+        assert early[2] > 150 and late[0] > 150  # blue before, red after
+
+
+def test_grade_changes_the_picture(red_then_blue: Path, tmp_path: Path) -> None:
+    framing = Framing(
+        source_width=640, source_height=360, crop=CropBox(x=218, y=0, width=202, height=360)
+    )
+    plan = EditPlan(segments=[Segment(start=3.5, end=5.0)], captions=[],
+                    hook=Segment(start=3.5, end=5.0))
+    grey = FAST.model_copy(deep=True)
+    grey.grade.enabled, grey.grade.saturation = True, 0.0
+    plain = render(tmp_path / "plain", red_then_blue, plan, framing, FAST, tmp_path / "p.mp4",
+                   preview=True)
+    graded = render(tmp_path / "grey", red_then_blue, plan, framing, grey, tmp_path / "g.mp4",
+                    preview=True)
+    before = media.grab_frame(Path(plain.output.path), 0.7, 54, 96)[48, 27].astype(int)
+    after = media.grab_frame(Path(graded.output.path), 0.7, 54, 96)[48, 27].astype(int)
+    assert before[2] - before[0] > 200 and abs(after[2] - after[0]) < 20  # blue turned grey
+
+
 def test_accents_and_callouts_are_written_to_the_captions(tmp_path: Path) -> None:
     style = load_style(mood="crisp")
     style.graphics.accents_per_min = 4
@@ -486,3 +523,27 @@ def test_word_times_only_when_text_and_words_match() -> None:
     out = with_word_times(plan, t)
     assert out.captions[0].word_starts == [0.3, 0.6]
     assert out.captions[1].word_starts == []
+
+
+def test_speech_pieces_are_matched_to_their_median_level(
+    speech_clip: Path, tmp_path: Path
+) -> None:
+    import subprocess
+
+    from reelbox.stages.render import match_levels
+
+    quiet = tmp_path / "quiet.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(speech_clip), "-c:v", "copy",
+                    "-af", "volume=-6dB", str(quiet)], check=True)
+
+    def piece(path: Path) -> media.Piece:
+        return media.Piece(path=path, has_audio=True, segments=[(0.0, 3.0)], crop=(0, 0, 2, 2))
+
+    pieces = [piece(speech_clip), piece(quiet), piece(speech_clip)]
+    gains = match_levels(pieces, [True, True, True], tmp_path, STYLE)
+    assert gains[0] == 0.0 and gains[2] == 0.0
+    assert gains[1] == pytest.approx(6.0, abs=0.6)
+    assert match_levels(pieces, [True, False, True], tmp_path, STYLE) == [0.0, 0.0, 0.0]
+    capped = STYLE.model_copy(deep=True)
+    capped.render.level_match_max_db = 2
+    assert match_levels(pieces, [True, True, True], tmp_path, capped)[1] == 2.0

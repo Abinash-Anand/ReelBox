@@ -48,6 +48,7 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 20. Each mood's motion stays in its bounds (serene drift 1.02–1.05×, crisp emphasis zooms 1.08–1.14×), transitions shorten the Reel by their overlap with captions still in sync, and every graphic stays inside the safe zone.
 21. Moods `serene`, `crisp`, `calm`, `playful` (`--mood`); `--title "..."` adds a title card (the job keeps it; `rerun --title ""` removes it). Only one caption is on screen at a time, and no caption stays up across a jump (another clip, a scene, the hook's end). Playful accents: at most `graphics.accents_per_min` in any minute, spaced evenly.
 22. `--length <s>` (5–180) on run/rerun/watch sets the Reel's length limit as seen (transition overlaps counted); `--brief "..."` goes to the story model with the transcript. A job keeps both; `rerun --length 0` / `--brief ""` clear them.
+23. A mood's `grade:` colours the picture but never the captions or graphics; transitions `zoom`, `whip` and `blur` keep audio and captions in sync like crossfades; with speech, pieces of one Reel are brought within `render.level_match_max_db` of their median level.
 
 ## Decisions
 | Decision | Why | Date |

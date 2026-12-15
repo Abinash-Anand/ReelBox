@@ -155,7 +155,7 @@ def test_every_mood_loads_with_its_motion_transitions_and_graphics() -> None:
     assert (crisp.motion.zoom_scale_min, crisp.motion.zoom_scale_max) == (1.08, 1.14)
     assert crisp.transitions.kind == "cut" and crisp.graphics.callouts
     assert calm.transitions.kind == "crossfade" and calm.motion.zoom_every_s >= 10
-    assert playful.transitions.kind == "dip" and playful.graphics.accents_per_min > 0
+    assert playful.transitions.kind == "whip" and playful.graphics.accents_per_min > 0
     assert load_style().transitions.kind == "cut"  # the plain style guide cuts, as before
 
 

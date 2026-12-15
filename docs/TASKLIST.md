@@ -82,9 +82,9 @@ video, audio models); the laptop (RTX 3050 Ti 4 GB, 16 GB RAM) does only what GW
 - [ ] Optional emoji on key words: parked. libass draws no colour emoji; it needs PNG overlays (with Phase 13's overlay work).
 
 ## Phase 11: Look
-- [ ] Colour grade per mood.
-- [ ] More transitions (zoom, whip, blur) besides cut and fades; subtle sound effects on them (user to confirm, else park with music).
-- [ ] Level matching where the hook is moved (2–4 dB steps measured).
+- [x] Colour grade per mood (`grade:`: eq contrast/saturation/gamma, colortemperature, unsharp, vignette; before captions). Serene warm 5800 K + vignette 0.45; crisp contrast + sharpen; calm soft and warm; playful saturated.
+- [x] Transitions `zoom`, `whip`, `blur` (xfade zoomin, smoothleft, hblur) besides crossfade and dip; playful now whips. Zoom needs ≥ 0.3 s: at 0.12 s it jumps. Sound effects: parked with music (not confirmed).
+- [x] Level matching (`render.level_match_max_db` 6): speech pieces ≥ 1.5 s are moved toward their median level. Full talk jump step 2.6 -> 1.8 dB; talkA unchanged (its pieces already within 0.5 dB, the step is within a piece).
 
 ## Phase 12: Visual intelligence (GWDG vision and video models)
 - [ ] Shot scoring (sharpness, shake, composition); keep the best scenery moments.

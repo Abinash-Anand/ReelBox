@@ -76,3 +76,6 @@ Add an entry only after it has been run and seen to work. Format: `[area] sympto
 | 2026-12-15 | Stuttgart `serene` (user's clips, title "Winter evenings in Stuttgart") | ambient -30 LUFS, title 84 px + halo, balanced title lines | 12/12 hard, 28.2 s, 6 scenes, 5 crossfades 0.7 s, loudness -30 ±0.02 | Yes |
 | 2026-12-15 | p9: `voice` cleanup | off -> on (nr 12) | voice SNR tune 21.7 -> 22.9, held-out 33.1 -> 36.5 dB, full talk 29.7 -> 31.8 (jump step 2.4 -> 2.3); all hard checks pass | Yes |
 | 2026-12-15 | p9b: `voice.denoise_db` | 12 -> 20 | SNR 22.9 / 36.5 -> 22.9 / 36.6: the hall's floor is echo and audience, not hiss | reverted (more artefact risk for nothing) |
+| 2026-12-15 | p11: level matching (`render.level_match_max_db` 6) | off -> on | full talk jump step 2.6 -> 1.8 dB, loudness error 0.11 -> 0.2, SNR 30.3 -> 29.9; talkA unchanged (pieces within 0.5 dB) | Yes |
+| 2026-12-15 | p11: grade per mood | none -> serene 5800 K, vignette 0.45 (5600 / 0.55 turned blue sky grey); crisp contrast 1.08 + sharpen 0.6 | Stuttgart 12/12, tune/held-out 13/13 / 13/13, SNR 23.2 / 36.6; frames: no halos | Yes |
+| 2026-12-15 | p11: playful transition | dip -> whip (zoom tried: 0.12 s zoomin jumps) | full talk 13/13, 29.8 s | Yes |
