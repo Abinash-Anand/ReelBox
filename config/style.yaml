@@ -68,9 +68,19 @@ llm:
   max_retries: 3
 
 render:
-  fps: 30
-  final:   {width: 1080, height: 1920, crf: 20, preset: medium, scale_flags: lanczos}
+  resolution: 1080p        # default size: 1080p, 2k or 4k (reelbox run --resolution ...)
+  fps: 30                  # default frame rate: 30, 60 or source (reelbox run --fps ...)
+  max_fps: 60              # "source" above this is capped
+  fallback_fps: 30         # "source" when the recording's frame rate is unknown
+  standard_fps: [23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60]  # "source" snaps to the nearest...
+  standard_fps_within: 0.01   # ...when within 1% (phones record a variable rate: 59.87 -> 59.94)
+  resolutions:             # captions and safe zones scale with the frame (1080x1920 canvas)
+    1080p: {width: 1080, height: 1920, crf: 20}
+    2k:    {width: 1440, height: 2560, crf: 21}
+    4k:    {width: 2160, height: 3840, crf: 22}
+  final:   {preset: medium, scale_flags: lanczos}
   preview: {width: 540, height: 960, crf: 30, preset: ultrafast, scale_flags: fast_bilinear}
+  preview_max_fps: 30      # previews stay quick to make
   audio_bitrate: 320k      # AAC overshoots peaks less at higher bitrates (MEMO)
   loudness_lufs: -14
   true_peak_db: -1.0       # checked on the encoded file, after AAC

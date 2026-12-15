@@ -31,10 +31,10 @@ small fixes don't.
 - [x] Baseline report for the hackathon clip logged in MEMO (hard 8/8; biggest soft issue: 14.7 dB loudness jump at one cut).
 
 ## Phase 3: Output format → `docs/features/output-format.md`
-- [ ] Contract: `OutputFormat` on `Job`; `render.resolution` and `render.fps` (incl. `source`) in `style.yaml`.
-- [ ] `--resolution` / `--fps` flags; one upfront question in `reelbox run` on a terminal only.
-- [ ] Render at 1080p, 2K, 4K and 30/60 fps; upscale and fake-60 warnings.
-- [ ] Checks: sizes, fps, A/V sync at 60, captions and safe zones at the same relative place.
+- [x] Contract: `OutputFormat` on `Job`; `render.resolution` and `render.fps` (incl. `source`) in `style.yaml`.
+- [x] `--resolution` / `--fps` flags; one upfront question in `reelbox run` on a terminal only.
+- [x] Render at 1080p, 2K, 4K and 30/60 fps; upscale and fake-60 warnings. "source" snaps a phone's variable rate (59.87) to the nominal one (59.94 = 60000/1001).
+- [x] Checks: sizes, fps, A/V sync at 60, captions and safe zones at the same relative place (`av_sync` is also a hard check in `reelbox eval`). Hackathon clip at 4K/source and 1080p/source: 9/9 hard checks.
 
 ## Phase 4: Multi-clip and general video → `docs/features/multi-clip.md`
 - [ ] Contract: `SourceClip` list on `Job`, a joined source timeline; `Segment.kind` (`speech` / `scene`).

@@ -31,6 +31,8 @@ Add an entry only after it has been run and seen to work. Format: `[area] sympto
 - [plan] model got 18 one-word "sentences" from a stage talk -> Whisper gave 50 words with no punctuation and zero gaps; `split_sentences` cut long runs at the first of equal pauses -> cut at the longest pause, ties nearest the middle, no piece under LONG_SENTENCE_WORDS // 4.
 - [render] real stage clip (−37 LUFS, TP −18.8) came out at −14 LUFS but +0.9 dBTP -> loudnorm (~23 dB gain) holds −1.0 in WAV; native AAC adds +1.2–3 dB on densely limited peaks, erratically by target and bitrate (lower TP targets, alimiter, compressor first: none reliable alone) -> fixed by checking the encoded file and walking `render.peak_retries` (audio-only re-encode, video copied: `media.replace_audio`); hackathon clip now −14.0 LUFS / −1.47 dBTP after one step (−1.5 dB at 320k).
 - [render] fixture Reel (3 short segments of a steady tone) came out −10.9 LUFS, retries couldn't fix it -> `measure_loudness` cut the audio with fade 0, and afade reads d=0 as unset = 44100-sample (1 s) fades, so the measuring pass was ~3 dB too quiet on short segments -> measure with the render's own fades; `_audio_chain` leaves afade out below 0.1 ms.
+- [render] `--fps source` on the phone hackathon clip gave 59.871 fps -> ffprobe avg_frame_rate of a variable-rate phone recording is the average (nb_frames/duration), not the nominal 59.94 -> snap to `render.standard_fps` within 1% (60000/1001 via `media.frame_rate`).
+- [render] 4K render of the 42 s hackathon Reel takes ~3 min 15 s on this CPU (1080p ~50 s); the 4K tests use preset ultrafast.
 
 ## Tuning log
 | Date | Parameter | From -> to | Score (train / held-out) | Kept? |

@@ -1,6 +1,6 @@
 # Feature: output format (resolution and frame rate)
 
-Status: approved (user delegated all decisions, 2026-12-15)
+Status: built (2026-12-15)
 Spec link: `docs/SPEC.md`, acceptance item 1 (extended); `docs/TASKLIST.md` Phase 3
 
 ## Goal
@@ -14,8 +14,9 @@ Choose each Reel's resolution (1080p 1080×1920, 2K 1440×2560, 4K 2160×3840) a
   and runs without a terminal never ask; they use the flags, else `style.yaml`.
 - The chosen format is kept on the job, so `rerun` renders the same format; `rerun` flags
   can change it (like `--mood`).
-- Warnings: output larger than the cropped source ("upscaled: bigger file, no extra
-  detail"); 60 fps from a 30 fps source ("frames repeated").
+- Warnings: output larger than the cropped source, only when a smaller size in the table
+  would look the same (so 720p webcams at the default 1080p don't warn every time);
+  60 fps from a 30 fps source ("repeats frames").
 - `--preview` stays 540×960 and uses at most 30 fps, so it stays fast.
 
 ## Contract changes
@@ -37,7 +38,9 @@ Captions, safe zones and graphics are laid out on the fixed 1080×1920 caption c
 zooms are in source pixels, so they don't change.
 
 ## Edge cases
-- Source fps 59.94 with "source": output 59.94, not rounded. Sources above `max_fps`: capped.
+- Source fps 59.94 with "source": output 59.94 (60000/1001), not rounded. Phones average a
+  variable rate (59.87): snapped to the nearest `render.standard_fps` within 1%. Sources
+  above `max_fps`: capped.
 - Upright vertical source (like the hackathon clip): the crop is the whole frame.
 - Old jobs without `output_format`: use the style's default.
 - Non-numeric answer to the question: ask again; Ctrl+C cancels before any work.

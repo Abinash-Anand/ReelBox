@@ -10,13 +10,16 @@ from reelbox.contracts import (
     EditPlan,
     FacePoint,
     Framing,
+    MediaInfo,
     PeakRetry,
     Segment,
+    StageError,
     Zoom,
 )
 from reelbox.stages.render import (
     crop_commands,
     layout_captions,
+    output_format,
     render,
     safe_box,
     settle_loudness,
@@ -174,3 +177,75 @@ def test_settle_loudness_warns_when_every_setting_misses() -> None:
     _, notes = settle_loudness(lambda: _level(-14.0, 0.4), tried.append, STYLE.render)
     assert tried == STYLE.render.peak_retries
     assert len(notes) == 1 and "+0.4 dBTP" in notes[0]
+
+
+FAST = STYLE.model_copy(deep=True)
+FAST.render.final.preset = "ultrafast"  # same sizes and rates, quicker to encode
+
+
+def _source(fps: float) -> MediaInfo:
+    return MediaInfo(duration_s=10, width=1920, height=1080, fps=fps, video_codec="h264",
+                     has_audio=True)
+
+
+def test_output_format_choices_and_warnings() -> None:
+    fmt, notes = output_format(STYLE, _source(30), None, None)
+    assert (fmt.resolution, fmt.width, fmt.height, fmt.fps) == ("1080p", 1080, 1920, 30)
+    assert notes == []
+    fmt, _ = output_format(STYLE, _source(59.94006), "4K", "source")
+    assert (fmt.width, fmt.height, fmt.fps) == (2160, 3840, 59.94)
+    assert media.frame_rate(fmt.fps) == "60000/1001" and media.frame_rate(30.0) == "30"
+    assert output_format(STYLE, _source(120), None, "source")[0].fps == 60
+    assert output_format(STYLE, _source(59.8707), None, "source")[0].fps == 59.94  # phone VFR
+    assert output_format(STYLE, _source(27.3), None, "source")[0].fps == 27.3  # nothing near
+    assert output_format(STYLE, None, None, "source")[0].fps == STYLE.render.fallback_fps
+    _, notes = output_format(STYLE, _source(30), "2k", "60")
+    assert len(notes) == 1 and "repeats frames" in notes[0]
+    with pytest.raises(StageError, match="no output size called '8k'"):
+        output_format(STYLE, None, "8k", None)
+    with pytest.raises(StageError, match="isn't a frame rate"):
+        output_format(STYLE, None, None, "fast")
+    with pytest.raises(StageError, match="at most 60"):
+        output_format(STYLE, None, None, "120")
+
+
+def test_2k_at_60_fps_has_its_size_rate_and_audio_in_step(
+    speech_clip: Path, tmp_path: Path
+) -> None:
+    plan, framing = _plan()
+    fmt, _ = output_format(FAST, media.probe(speech_clip), "2k", "60")
+    out = tmp_path / "reel.mp4"
+    result = render(tmp_path / "job", speech_clip, plan, framing, FAST, out, False, fmt=fmt)
+    info = media.probe(out)
+    assert (info.width, info.height) == (1440, 2560) and info.fps == pytest.approx(60)
+    assert info.video_duration_s is not None and info.audio_duration_s is not None
+    assert abs(info.video_duration_s - info.audio_duration_s) <= 1 / 60
+    assert info.duration_s == pytest.approx(5.5, abs=0.1)
+    assert result.output.fps == pytest.approx(60)
+    assert any("1080p would look the same" in w for w in result.warnings)
+
+
+def test_captions_sit_in_the_same_place_at_1080p_and_4k(
+    speech_clip: Path, tmp_path: Path
+) -> None:
+    plan, framing = _plan()
+    frames = []
+    for name, size in [("1080p", (1080, 1920)), ("4k", (2160, 3840))]:
+        fmt, _ = output_format(FAST, None, name, "30")
+        out = tmp_path / f"{name}.mp4"
+        render(tmp_path / name, speech_clip, plan, framing, FAST, out, False, fmt=fmt)
+        info = media.probe(out)
+        assert (info.width, info.height) == size and info.fps == pytest.approx(30)
+        frames.append(media.grab_frame(out, 1.0, 270, 480).astype(int))
+    small, big = frames
+    caption_rows = slice(int(480 * 0.5), int(480 * 0.66))  # just above the bottom UI zone
+    assert abs(small - big)[caption_rows].mean() < 2  # measured 0.2; other text: 7.3
+    assert abs(small - big).mean() < 2
+
+
+def test_preview_stays_at_most_30_fps(speech_clip: Path, tmp_path: Path) -> None:
+    plan, framing = _plan()
+    fmt, _ = output_format(FAST, None, "4k", "60")
+    render(tmp_path / "job", speech_clip, plan, framing, FAST, tmp_path / "x.mp4", True, fmt=fmt)
+    info = media.probe(tmp_path / "job" / "preview.mp4")
+    assert (info.width, info.height) == (540, 960) and info.fps == pytest.approx(30)

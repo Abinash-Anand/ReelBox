@@ -19,8 +19,11 @@ from reelbox.contracts import (
     CaptionStyle,
     CropBox,
     EditPlan,
+    EncodeStyle,
     Framing,
+    MediaInfo,
     Output,
+    OutputFormat,
     PeakRetry,
     RenderStyle,
     SafeZone,
@@ -84,7 +87,7 @@ def safe_box(zone: SafeZone) -> Box:
     )
 
 
-def snap_segments(segments: list[Segment], fps: int) -> list[Segment]:
+def snap_segments(segments: list[Segment], fps: float) -> list[Segment]:
     """Put cut points on the frame grid so audio and video stay in sync across many cuts."""
     snapped = []
     for seg in segments:
@@ -193,7 +196,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     return path
 
 
-def crop_commands(framing: Framing, segments: list[Segment], fps: int) -> tuple[CropBox, str]:
+def crop_commands(
+    framing: Framing, segments: list[Segment], fps: float
+) -> tuple[CropBox, str]:
     """First crop box, and ffmpeg sendcmd lines moving it (output time). The box keeps one
     size: ffmpeg 6 hangs when a crop's size changes mid-stream."""
     frames = max(1, round(output_duration(segments) * fps))
@@ -260,6 +265,76 @@ def settle_loudness(
     return level, warnings
 
 
+FPS_CHOICES = ("30", "60", "source")
+
+
+def snap_fps(fps: float, style: Style) -> float:
+    """The nominal rate of a recording: phones average e.g. 59.87 fps for a 59.94 setting."""
+    r = style.render
+    if not r.standard_fps:
+        return fps
+    nearest = min(r.standard_fps, key=lambda std: abs(std - fps))
+    return nearest if abs(nearest - fps) <= fps * r.standard_fps_within else fps
+
+
+def output_format(
+    style: Style, source: MediaInfo | None, resolution: str | None, fps: str | None
+) -> tuple[OutputFormat, list[str]]:
+    """Size and frame rate for the final Reel: the choice given, else the style's default.
+
+    `fps` is a number or "source" (the recording's rate, capped at render.max_fps).
+    """
+    r = style.render
+    name = (resolution or r.resolution).lower()
+    if name not in r.resolutions:
+        raise StageError(
+            f"There is no output size called '{resolution}'.",
+            f"Sizes you have: {', '.join(r.resolutions)}.",
+        )
+    choice = fps or str(r.fps)
+    source_fps = source.fps if source is not None and source.fps > 0 else 0.0
+    if choice == "source":
+        rate = min(snap_fps(source_fps, style), r.max_fps) if source_fps else float(r.fallback_fps)
+    else:
+        try:
+            rate = float(choice)
+        except ValueError:
+            raise StageError(
+                f"'{choice}' isn't a frame rate.", "Use 30, 60 or source."
+            ) from None
+        if not 0 < rate <= r.max_fps:
+            raise StageError(f"{choice} fps isn't possible.", f"Use at most {r.max_fps:g} fps.")
+    rate = round(rate, 3)
+    size = r.resolutions[name]
+    warnings = []
+    if source_fps and rate > source_fps + 0.5:
+        warnings.append(
+            f"The recording is {source_fps:.0f} fps, so {rate:g} fps repeats frames: "
+            "a bigger file, no smoother motion."
+        )
+    fmt = OutputFormat(resolution=name, width=size.width, height=size.height, fps=rate)
+    return fmt, warnings
+
+
+def upscale_warning(framing: Framing, fmt: OutputFormat, style: Style) -> str | None:
+    """Warn when a smaller size in the table would show the same detail in a smaller file."""
+    real = framing.crop.height / framing.base_scale
+    if fmt.height <= real * 1.05:
+        return None
+    smaller = sorted(
+        (res.height, name) for name, res in style.render.resolutions.items()
+        if res.height < fmt.height
+    )
+    if not smaller:
+        return None  # already the smallest size: nothing to suggest
+    fits = [name for height, name in smaller if height <= real * 1.05]
+    suggest = fits[-1] if fits else smaller[0][1]
+    return (
+        f"{fmt.resolution} is upscaled from about {real:.0f} pixels of picture height: "
+        f"{suggest} would look the same in a smaller file."
+    )
+
+
 def render(
     job_dir: Path,
     source: Path,
@@ -268,20 +343,37 @@ def render(
     style: Style,
     out_path: Path,
     preview: bool,
+    fmt: OutputFormat | None = None,
 ) -> RenderResult:
+    """Render the Reel. `fmt` is the final size and frame rate (default: the style's)."""
     job_dir.mkdir(parents=True, exist_ok=True)
-    segments = snap_segments(plan.segments, style.render.fps)
+    fmt_notes: list[str] = []
+    if fmt is None:
+        fmt, fmt_notes = output_format(style, media.probe(source), None, None)
+    fps = min(fmt.fps, style.render.preview_max_fps) if preview else fmt.fps
+    segments = snap_segments(plan.segments, fps)
     layouts, warnings = layout_captions(plan.captions, segments, style)
     write_ass(layouts, style, job_dir / CAPTIONS_FILE)
     fonts = job_dir / FONTS_DIR
     fonts.mkdir(parents=True, exist_ok=True)
     shutil.copy2(font_path(style), fonts / font_path(style).name)
-    first, commands = crop_commands(framing, segments, style.render.fps)
+    first, commands = crop_commands(framing, segments, fps)
     commands_file = None
     if commands:
         (job_dir / CROP_COMMANDS_FILE).write_text(commands, encoding="utf-8")
         commands_file = CROP_COMMANDS_FILE
-    encode = style.render.preview if preview else style.render.final
+    if preview:
+        encode = style.render.preview
+    else:
+        size = style.render.resolutions[fmt.resolution]
+        encode = EncodeStyle(
+            width=fmt.width, height=fmt.height, crf=size.crf,
+            preset=style.render.final.preset, scale_flags=style.render.final.scale_flags,
+        )
+        warnings += fmt_notes
+        upscaled = upscale_warning(framing, fmt, style)
+        if upscaled:
+            warnings.append(upscaled)
     target = job_dir / PREVIEW_FILE if preview else out_path
     media.render_reel(
         source=source,
@@ -295,6 +387,7 @@ def render(
         zoom_expr=zoom_expression(framing, segments),
         zoom_anchor_y=framing.face_target_y if framing.path else 0.5,
         encode=encode,
+        fps=fps,
         render=style.render,
         two_pass_loudness=not preview,
     )
@@ -328,5 +421,6 @@ def render(
         width=info.width,
         height=info.height,
         duration_s=info.duration_s,
+        fps=info.fps,
     )
     return RenderResult(output=output, warnings=warnings)

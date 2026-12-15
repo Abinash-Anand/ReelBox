@@ -141,14 +141,14 @@ def loudness_jumps(
 
 
 def crop_motion(
-    framing: Framing, segments: list[Segment], fps: int, deadband: float
+    framing: Framing, segments: list[Segment], fps: float, deadband: float
 ) -> tuple[float, float]:
     """(95th percentile crop speed in crop widths per second, direction reversals per second).
 
     Steps that cross a cut are left out: a jump there is a new shot, not a moving frame.
     """
     duration = output_duration(segments)
-    frames = max(2, round(duration * fps))
+    frames = max(2, round(duration * fps))  # frame k is at k / fps
     cuts = cut_times(segments)
     centres = []
     for k in range(frames):
@@ -167,6 +167,15 @@ def crop_motion(
     reversals = sum(1 for p, q in zip(signs, signs[1:], strict=False) if p != q)
     p95 = float(np.percentile(speeds, 95)) if speeds else 0.0
     return p95, reversals / duration if duration > 0 else 0.0
+
+
+def reel_shape(job: Job, style: Style) -> tuple[int, int, float]:
+    """(width, height, fps) the job's Reel was meant to have."""
+    fmt = job.output_format or render.output_format(style, job.media, None, None)[0]
+    if job.output is not None and job.output.kind == "preview":
+        p = style.render.preview
+        return p.width, p.height, min(fmt.fps, style.render.preview_max_fps)
+    return fmt.width, fmt.height, fmt.fps
 
 
 @dataclass
@@ -193,16 +202,20 @@ def evaluate(job: Job, job_dir: Path, style: Style, label: str) -> EvalReport:
     workdir = job_dir / EVALS_DIR
     workdir.mkdir(parents=True, exist_ok=True)
     kind = job.output.kind
-    segments = render.snap_segments(files.plan.segments, style.render.fps)
+    width, height, fps = reel_shape(job, style)
+    segments = render.snap_segments(files.plan.segments, fps)
     tolerance = ev.word_cut_tolerance_ms / 1000
     hard: dict[str, bool] = {}
     metrics: dict[str, float] = {}
     skipped: list[str] = []
 
     info = media.probe(reel)
-    encode = style.render.preview if kind == "preview" else style.render.final
-    hard["size"] = (info.width, info.height) == (encode.width, encode.height)
-    hard["fps"] = abs(info.fps - style.render.fps) < 0.01
+    hard["size"] = (info.width, info.height) == (width, height)
+    hard["fps"] = abs(info.fps - fps) < 0.01
+    if info.video_duration_s is not None and info.audio_duration_s is not None:
+        hard["av_sync"] = abs(info.video_duration_s - info.audio_duration_s) <= 1 / fps
+    else:
+        skipped.append("av_sync: the file doesn't give stream lengths")
 
     level = media.measure_loudness(reel, workdir)
     metrics["loudness_error_lu"] = round(abs(level.integrated - style.render.loudness_lufs), 2)
@@ -218,7 +231,7 @@ def evaluate(job: Job, job_dir: Path, style: Style, label: str) -> EvalReport:
 
     layouts, _ = render.layout_captions(files.plan.captions, segments, style)
     shown = [lay for lay in layouts if lay.end > lay.start]
-    slack = 1 / style.render.fps
+    slack = 1 / fps
     hard["captions_long_enough"] = all(
         lay.end - lay.start >= style.captions.min_duration_s - slack for lay in shown
     )
@@ -258,7 +271,7 @@ def evaluate(job: Job, job_dir: Path, style: Style, label: str) -> EvalReport:
     if lags:
         metrics["caption_lag_ms"] = round(sum(lags) / len(lags) * 1000, 1)
 
-    speed, reversals = crop_motion(files.framing, segments, style.render.fps, ev.jitter_deadband)
+    speed, reversals = crop_motion(files.framing, segments, fps, ev.jitter_deadband)
     metrics["crop_speed_p95"] = round(speed, 4)
     metrics["crop_reversals_per_s"] = round(reversals, 3)
 
@@ -353,7 +366,9 @@ def evaluate_set(
     return totals
 
 
-def contact_times(duration: float, cuts: list[float], every_s: float, fps: int) -> list[float]:
+def contact_times(
+    duration: float, cuts: list[float], every_s: float, fps: float
+) -> list[float]:
     """Contact sheet frame times: every `every_s`, and the frames either side of each cut."""
     last = max(0.0, duration - 1 / fps)
     times = {round(k * every_s, 2) for k in range(int(duration / every_s) + 1)}
@@ -363,7 +378,7 @@ def contact_times(duration: float, cuts: list[float], every_s: float, fps: int) 
     return sorted(t for t in times if t <= last)
 
 
-def contact_sheet(reel: Path, cuts: list[float], duration: float, fps: int, ev: EvalStyle,
+def contact_sheet(reel: Path, cuts: list[float], duration: float, fps: float, ev: EvalStyle,
                   target: Path) -> Path:
     """A grid of frames from the Reel, each labelled with its time; cut frames marked."""
     width = ev.contact_tile_width // 2 * 2

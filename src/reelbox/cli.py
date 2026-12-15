@@ -44,6 +44,8 @@ class StageContext:
     out_dir: Path = DEFAULT_OUT_DIR
     preview: bool = False
     refresh_llm: bool = False
+    resolution: str | None = None  # --resolution, else the job's, else the style's
+    fps: str | None = None  # --fps (30, 60, source), else the job's, else the style's
 
     def folder(self, job: Job) -> Path:
         return job_dir(self.jobs_root, job.id)
@@ -166,11 +168,20 @@ def _stage_render(job: Job, ctx: StageContext) -> list[str]:
     folder = ctx.folder(job)
     edit = _load(folder, plan.PLAN_FILE, EditPlan, "plan")
     framing = _load(folder, frame.FRAMING_FILE, Framing, "frame")
+    kept = job.output_format
+    fmt, notes = render.output_format(
+        ctx.style, job.media,
+        ctx.resolution or (kept.resolution if kept else None),
+        ctx.fps or (f"{kept.fps:g}" if kept else None),
+    )
+    if not ctx.preview:
+        job.output_format = fmt
     result = render.render(
-        folder, Path(job.source_path), edit, framing, ctx.style, output_path(job, ctx), ctx.preview
+        folder, Path(job.source_path), edit, framing, ctx.style, output_path(job, ctx),
+        ctx.preview, fmt=fmt,
     )
     job.output = result.output
-    return result.warnings
+    return (notes if not ctx.preview else []) + result.warnings
 
 
 # Stages in run order.
@@ -242,11 +253,59 @@ def _report(job: Job) -> int:
 
 
 def _context(args: argparse.Namespace, mood: str | None) -> StageContext:
-    return StageContext(
+    ctx = StageContext(
         jobs_root=args.jobs_dir, style=load_style(args.style, mood), out_dir=args.out_dir,
         preview=getattr(args, "preview", False),
         refresh_llm=getattr(args, "refresh_llm", False),
+        resolution=getattr(args, "resolution", None),
+        fps=getattr(args, "fps", None),
     )
+    if ctx.resolution or ctx.fps:  # a wrong flag stops before any work
+        render.output_format(ctx.style, None, ctx.resolution, ctx.fps)
+    return ctx
+
+
+# Replaced in tests: whether someone is at a terminal to answer questions.
+def _is_terminal() -> bool:
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _choose(question: str, options: list[tuple[str, str]], default: str) -> str:
+    """Ask until the answer is an option's number or name; Enter takes the default."""
+    print(question)
+    for i, (name, label) in enumerate(options, 1):
+        print(f"  [{i}] {label}" + ("  (default)" if name == default else ""))
+    names = [name for name, _ in options]
+    while True:
+        answer = input(f"Choice [{names.index(default) + 1}]: ").strip().lower()
+        if not answer:
+            return default
+        if answer.isdigit() and 1 <= int(answer) <= len(options):
+            return names[int(answer) - 1]
+        if answer in names:
+            return answer
+        print(f"  Please type a number from 1 to {len(options)}.")
+
+
+def _ask_format(ctx: StageContext) -> bool:
+    """Ask for size and frame rate once, up front. False if the person cancelled."""
+    r = ctx.style.render
+    sizes = [(name, f"{name}  {s.width}x{s.height}") for name, s in r.resolutions.items()]
+    rates = [("30", "30 fps"), ("60", "60 fps (smoother, bigger file)"),
+             ("source", "same as the recording")]
+    default_fps = str(r.fps) if str(r.fps) in {n for n, _ in rates} else rates[0][0]
+    try:
+        ctx.resolution = _choose("Output size?", sizes, r.resolution)
+        ctx.fps = _choose("Frame rate?", rates, default_fps)
+    except (EOFError, KeyboardInterrupt):
+        print("\nCancelled.")
+        return False
+    return True
+
+
+def _should_ask(ctx: StageContext, watching: bool) -> bool:
+    return not watching and not ctx.preview and not ctx.resolution and not ctx.fps \
+        and _is_terminal()
 
 
 def make_reel(video: Path, args: argparse.Namespace, new_version: bool = False,
@@ -267,6 +326,8 @@ def make_reel(video: Path, args: argparse.Namespace, new_version: bool = False,
             ctx = _context(args, done.mood)  # the final matches the preview's mood
         same_mood = ctx.style.mood == done.mood
         done.mood = ctx.style.mood
+        if _should_ask(ctx, watching) and not _ask_format(ctx):
+            return 130
         print(f"Rendering the final Reel for {done.id} (only a preview existed).")
         return _report(run_pipeline(done, ctx, from_stage="render" if same_mood else "plan"))
     if done is not None:
@@ -280,6 +341,8 @@ def make_reel(video: Path, args: argparse.Namespace, new_version: bool = False,
                   f"reelbox --mood {args.mood} run --new-version <video>")
         return 0
     result.job.mood = ctx.style.mood
+    if _should_ask(ctx, watching) and not _ask_format(ctx):
+        return 130
     if result.resumed:
         print(f"Picking up unfinished job {result.job.id}.")
     else:
@@ -318,7 +381,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
         print(f"Can't watch {folder}: it isn't a folder.", file=sys.stderr)
         return 1
     try:
-        settings = load_style(args.style, args.mood).watch
+        settings = _context(args, args.mood).style.watch  # checks --resolution/--fps too
     except StageError as err:
         print(f"Can't start: {err}", file=sys.stderr)
         return 1
@@ -411,10 +474,11 @@ def _score(job_id: str, jobs_root: Path, args: argparse.Namespace, label: str,
     evaluate.save_report(folder, report)
     if sheet and job.output is not None:
         files = evaluate.load_files(folder)
-        segments = render.snap_segments(files.plan.segments, style.render.fps)
+        fps = evaluate.reel_shape(job, style)[2]
+        segments = render.snap_segments(files.plan.segments, fps)
         evaluate.contact_sheet(
             Path(job.output.path), evaluate.cut_times(segments),
-            sum(s.duration for s in segments), style.render.fps, style.eval,
+            sum(s.duration for s in segments), fps, style.eval,
             folder / evaluate.EVALS_DIR / f"{label}.png",
         )
     return report, folder
@@ -501,6 +565,10 @@ def build_parser() -> argparse.ArgumentParser:
                      help="fast low-resolution render into the job folder")
     run.add_argument("--refresh-llm", action="store_true",
                      help="ask the model again instead of reusing its saved answer")
+    run.add_argument("--resolution", default=None,
+                     help="output size: 1080p, 2k or 4k (default: render.resolution in the style)")
+    run.add_argument("--fps", default=None, choices=list(render.FPS_CHOICES),
+                     help="frame rate: 30, 60 or source (default: render.fps in the style)")
     run.set_defaults(func=cmd_run)
 
     rerun = sub.add_parser("rerun", help="run a job again, optionally from one stage")
@@ -510,6 +578,10 @@ def build_parser() -> argparse.ArgumentParser:
                        help="fast low-resolution render into the job folder")
     rerun.add_argument("--refresh-llm", action="store_true",
                        help="ask the model again instead of reusing its saved answer")
+    rerun.add_argument("--resolution", default=None,
+                     help="output size: 1080p, 2k or 4k (default: render.resolution in the style)")
+    rerun.add_argument("--fps", default=None, choices=list(render.FPS_CHOICES),
+                     help="frame rate: 30, 60 or source (default: render.fps in the style)")
     rerun.set_defaults(func=cmd_rerun)
 
     watch = sub.add_parser("watch", help="make a Reel from each new recording in a folder")
@@ -520,6 +592,10 @@ def build_parser() -> argparse.ArgumentParser:
                        help="fast low-resolution renders into the job folders")
     watch.add_argument("--refresh-llm", action="store_true",
                        help="ask the model again instead of reusing its saved answers")
+    watch.add_argument("--resolution", default=None,
+                     help="output size: 1080p, 2k or 4k (default: render.resolution in the style)")
+    watch.add_argument("--fps", default=None, choices=list(render.FPS_CHOICES),
+                     help="frame rate: 30, 60 or source (default: render.fps in the style)")
     watch.set_defaults(func=cmd_watch)
 
     ev = sub.add_parser("eval", help="score a finished job (or a tuning set) for tuning")

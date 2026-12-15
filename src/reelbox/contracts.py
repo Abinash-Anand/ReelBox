@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -42,6 +43,8 @@ class MediaInfo(BaseModel):
     has_audio: bool
     audio_codec: str | None = None
     audio_sample_rate: int | None = None
+    video_duration_s: float | None = None  # per stream, when the file says
+    audio_duration_s: float | None = None
 
 
 class StageRecord(BaseModel):
@@ -57,6 +60,15 @@ class StageRecord(BaseModel):
 
 def utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+class OutputFormat(BaseModel):
+    """The size and frame rate a job's final Reel is rendered at (kept for reruns)."""
+
+    resolution: str  # key of render.resolutions
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
+    fps: float = Field(gt=0)
 
 
 class Job(BaseModel):
@@ -76,6 +88,7 @@ class Job(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     output: Output | None = None
     mood: str | None = None  # preset from config/presets/; None = the plain style guide
+    output_format: OutputFormat | None = None  # None (older jobs): the style's default
 
 
 class Word(BaseModel):
@@ -179,10 +192,30 @@ class PeakRetry(BaseModel):
     audio_bitrate: str
 
 
+class Resolution(BaseModel):
+    """A final output size (9:16) and the x264 quality used for it."""
+
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
+    crf: int = Field(ge=0, le=51)
+
+
+class FinalEncode(BaseModel):
+    preset: str
+    scale_flags: str
+
+
 class RenderStyle(BaseModel):
-    fps: int = Field(gt=0)
-    final: EncodeStyle
+    resolution: str  # default size, a key of `resolutions` ("1080p", "2k", "4k")
+    fps: int | Literal["source"]  # default frame rate; "source" keeps the recording's
+    max_fps: float = Field(gt=0)  # "source" above this is capped
+    fallback_fps: int = Field(gt=0)  # "source" when the recording's rate is unknown
+    standard_fps: list[float] = Field(default_factory=list)  # "source" snaps to the nearest
+    standard_fps_within: float = Field(default=0.0, ge=0)  # ...if within this share
+    resolutions: dict[str, Resolution] = Field(min_length=1)
+    final: FinalEncode
     preview: EncodeStyle
+    preview_max_fps: float = Field(gt=0)  # previews stay fast
     audio_bitrate: str
     loudness_lufs: float
     true_peak_db: float  # the limit the finished file must meet (after AAC encoding)
@@ -190,6 +223,14 @@ class RenderStyle(BaseModel):
     peak_retries: list[PeakRetry] = Field(default_factory=list)  # tried in order, audio only
     loudness_range: float = Field(gt=0)
     fade_ms: int = Field(ge=0)  # tiny audio fade at every cut, avoids clicks
+
+    @model_validator(mode="after")
+    def _known_defaults(self) -> RenderStyle:
+        if self.resolution not in self.resolutions:
+            raise ValueError(f"render.resolution {self.resolution!r} is not in render.resolutions")
+        if isinstance(self.fps, int) and self.fps <= 0:
+            raise ValueError("render.fps must be a positive number or 'source'")
+        return self
 
 
 class FramingStyle(BaseModel):
@@ -363,6 +404,7 @@ class Output(BaseModel):
     width: int
     height: int
     duration_s: float
+    fps: float | None = None  # None in jobs made before output formats
 
 
 class EvalReport(BaseModel):

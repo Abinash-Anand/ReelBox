@@ -85,7 +85,16 @@ def probe(path: Path) -> MediaInfo:
         has_audio=audio is not None,
         audio_codec=audio.get("codec_name") if audio else None,
         audio_sample_rate=int(audio["sample_rate"]) if audio and audio.get("sample_rate") else None,
+        video_duration_s=_seconds(video.get("duration")),
+        audio_duration_s=_seconds(audio.get("duration")) if audio else None,
     )
+
+
+def _seconds(value: object) -> float | None:
+    try:
+        return float(value) if value is not None else None  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
 
 
 SPEECH_SAMPLE_RATE = 16_000
@@ -277,6 +286,16 @@ def replace_audio(
     return reel
 
 
+def frame_rate(fps: float) -> str:
+    """ffmpeg's spelling of a frame rate: 30, 60000/1001 for 59.94, else 3 decimals."""
+    if abs(fps - round(fps)) < 0.001:
+        return str(round(fps))
+    ntsc = fps * 1.001
+    if abs(ntsc - round(ntsc)) < 0.01:
+        return f"{round(ntsc) * 1000}/1001"
+    return f"{fps:.3f}"
+
+
 def _in_order_runs(segments: list[tuple[float, float]]) -> list[list[tuple[float, float]]]:
     """Split segments (in output order) into runs that go forward in the source."""
     runs: list[list[tuple[float, float]]] = []
@@ -301,6 +320,7 @@ def render_reel(
     zoom_expr: str | None = None,
     zoom_anchor_y: float = 0.5,
     encode: EncodeStyle,
+    fps: float,
     render: RenderStyle,
     two_pass_loudness: bool,
 ) -> Path:
@@ -310,13 +330,13 @@ def render_reel(
     Segments are in output order. `select` keeps frames in source order, so each run that
     goes forward in the source reads its own copy of the input, and the runs are joined.
     """
-    fps = render.fps
+    rate = frame_rate(fps)
     half = 0.5 / fps
     runs = _in_order_runs(segments)
     cuts = []
     for r, run in enumerate(runs):
         select = "+".join(f"between(t,{s - half:.6f},{e - half:.6f})" for s, e in run)
-        cuts.append(f"[{r}:v]fps={fps},select='{select}',setpts=N/({fps}*TB)")
+        cuts.append(f"[{r}:v]fps={rate},select='{select}',setpts=N/(({rate})*TB)")
     if len(runs) == 1:
         video_in = cuts[0] + ","
     else:
@@ -335,7 +355,7 @@ def render_reel(
         + f"crop@fr=w={w}:h={h}:x={x}:y={y},"
         + (
             f"zoompan=z='{zoom_expr}':x='(iw-iw/zoom)/2':y='{zoom_anchor_y:.4f}*(ih-ih/zoom)'"
-            f":d=1:s={w}x{h}:fps={fps},"
+            f":d=1:s={w}x{h}:fps={rate},"
             if zoom_expr else ""
         )
         + f"scale={encode.width}:{encode.height}:flags={encode.scale_flags},setsar=1,"
@@ -351,7 +371,7 @@ def render_reel(
         [_require("ffmpeg"), "-hide_banner", "-nostats", "-y", *inputs,
          *_graph_args(script.resolve()), "-map", "[vout]", "-map", "[aout]",
          "-c:v", "libx264", "-preset", encode.preset, "-crf", str(encode.crf),
-         "-profile:v", "high", "-r", str(fps),
+         "-profile:v", "high", "-r", rate,
          "-c:a", "aac", "-b:a", render.audio_bitrate, "-ar", "48000",
          "-movflags", "+faststart", "-shortest", str(partial.resolve())],
         "Rendering the video",

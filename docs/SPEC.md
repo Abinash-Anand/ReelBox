@@ -26,7 +26,7 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 - GUI or web UI, cloud hosting, uploading to Instagram, multi-camera sync, b-roll overlays, music, sound effects, colour grading.
 
 ## Acceptance criteria
-1. `reelbox run clip.mp4` writes a 1080×1920 H.264/AAC file to `out/`, and the job ends `done`.
+1. `reelbox run clip.mp4` writes a 9:16 H.264/AAC file to `out/` (1080×1920 by default; see 15), and the job ends `done`.
 2. Running the same file again reports the existing job and renders nothing; `--new-version` makes `_v2`.
 3. `transcript.json` gives every word a start and end time; the EN and DE fixture clips are transcribed in their own language.
 4. Every cut falls in a gap between words, never inside one. Pauses longer than `pacing.max_pause_ms` are shortened to it; shorter pauses stay.

@@ -79,7 +79,8 @@ def test_style_file_loads() -> None:
 
 def test_style_has_m3_sections_and_font() -> None:
     style = load_style(Path("config/style.yaml"))
-    assert style.render.final.width == 1080 and style.render.final.height == 1920
+    default = style.render.resolutions[style.render.resolution]
+    assert (default.width, default.height) == (1080, 1920)
     assert (Path(style.base_dir) / style.captions.font_file).is_file()
     assert "äh" in style.pacing.fillers["de"]
 

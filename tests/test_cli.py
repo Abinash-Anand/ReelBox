@@ -420,3 +420,81 @@ def test_eval_explains_unfinished_jobs_and_bad_arguments(
     [job] = list_jobs(tmp_path / "jobs")
     assert _run(tmp_path, "eval", job.id) == 1
     assert "--from" in capsys.readouterr().err
+
+
+def _answers(monkeypatch: pytest.MonkeyPatch, *replies: str) -> list[str]:
+    """Pretend someone is at a terminal and types these replies, in order."""
+    asked: list[str] = []
+    queue = list(replies)
+
+    def fake_input(prompt: str) -> str:
+        asked.append(prompt)
+        if not queue:
+            raise AssertionError("asked more questions than expected")
+        reply = queue.pop(0)
+        if reply == "^C":
+            raise KeyboardInterrupt
+        return reply
+
+    monkeypatch.setattr(cli, "_is_terminal", lambda: True)
+    monkeypatch.setattr("builtins.input", fake_input)
+    return asked
+
+
+def test_terminal_run_asks_for_the_format_once(
+    clips: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    asked = _answers(monkeypatch, "x", "", "3")  # bad answer, then default size, then source fps
+    assert _run(tmp_path, "run", str(clips["ok"])) == 0
+    assert len(asked) == 3
+    assert "Please type a number" in capsys.readouterr().out
+    [job] = list_jobs(tmp_path / "jobs")
+    assert job.output_format is not None
+    assert (job.output_format.resolution, job.output_format.fps) == ("1080p", 30)
+    assert _run(tmp_path, "rerun", job.id, "--from", "render") == 0  # rerun never asks
+    assert len(asked) == 3
+
+
+def test_ctrl_c_at_the_question_cancels_before_any_work(
+    clips: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _answers(monkeypatch, "^C")
+    assert _run(tmp_path, "run", str(clips["ok"])) == 130
+    assert list_jobs(tmp_path / "jobs") == []  # nothing saved, nothing to clean up
+
+
+def test_flags_watch_and_pipes_never_ask(
+    clips: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    fake_time: "FakeTime",
+) -> None:
+    asked = _answers(monkeypatch)  # any question fails the test
+    assert _run(tmp_path, "run", str(clips["ok"]), "--resolution", "1080p", "--fps", "30") == 0
+    assert _run(tmp_path, "run", "--preview", str(clips["other"])) == 0
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    shutil.copy(clips["ok"], inbox / "again.mp4")
+    assert _run(tmp_path, "watch", str(inbox), "--once") == 0
+    monkeypatch.setattr(cli, "_is_terminal", lambda: False)
+    shutil.copy(clips["ok"], tmp_path / "third.mp4")
+    assert _run(tmp_path, "run", "--new-version", str(tmp_path / "third.mp4")) == 0
+    assert asked == []
+
+
+def test_rerun_keeps_the_format_unless_a_flag_changes_it(
+    clips: dict[str, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run(tmp_path, "run", str(clips["ok"]), "--fps", "60") == 0
+    [job] = list_jobs(tmp_path / "jobs")
+    assert job.output is not None and job.output.fps == pytest.approx(60)
+    assert any("repeats frames" in w for w in job.warnings)
+    assert _run(tmp_path, "rerun", job.id, "--from", "render") == 0
+    job = load_job(tmp_path / "jobs", job.id)
+    assert job.output is not None and job.output.fps == pytest.approx(60)
+    assert _run(tmp_path, "rerun", job.id, "--from", "render", "--fps", "30") == 0
+    job = load_job(tmp_path / "jobs", job.id)
+    assert job.output is not None and job.output.fps == pytest.approx(30)
+    assert job.output_format is not None and job.output_format.fps == 30
+    assert not any("repeats frames" in w for w in job.warnings)
+    assert _run(tmp_path, "rerun", job.id, "--resolution", "8k") == 1
+    assert "no output size called '8k'" in capsys.readouterr().err
