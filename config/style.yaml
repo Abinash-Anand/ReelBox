@@ -7,3 +7,46 @@ transcription:
   compute_type: int8    # int8 is fast on CPU; float16 on a GPU
   languages: [en, de]   # languages you record in; others get a warning
   beam_size: 5
+
+pacing:
+  max_pause_ms: 350       # gaps between words longer than this are shortened to it
+  sentence_pause_ms: 550  # after . ! ? keep a little more so a point can land
+  lead_in_ms: 120         # kept before the first word
+  tail_ms: 400            # kept after the last word
+  max_length_s: 60        # longer recordings are cut at the last sentence that fits
+  drop_fillers: true
+  fillers:
+    en: [um, umm, uh, uhh, erm, er, hmm, mm, ah]
+    de: [äh, ähm, öh, öhm, ehm, hm, hmm, mh]
+
+captions:
+  font_file: fonts/Montserrat-Bold.ttf   # relative to this file
+  font_name: Montserrat
+  font_size: 76           # at 1080x1920
+  min_font_size: 52       # long words shrink the caption down to this
+  max_chars: 18           # per line
+  max_lines: 2
+  min_duration_s: 0.7
+  max_duration_s: 2.6
+  color: "#FFFFFF"
+  outline_color: "#000000"
+  outline_px: 6
+  shadow_px: 0
+  line_spacing: 1.15
+
+# Instagram Reels UI covers these fractions of the frame (handle, caption, buttons).
+safe_zone:
+  top: 0.14
+  bottom: 0.35
+  left: 0.06
+  right: 0.12
+
+render:
+  fps: 30
+  final:   {width: 1080, height: 1920, crf: 20, preset: medium}
+  preview: {width: 540, height: 960, crf: 30, preset: ultrafast}
+  audio_bitrate: 192k
+  loudness_lufs: -14
+  true_peak_db: -1.0
+  loudness_range: 11
+  fade_ms: 12

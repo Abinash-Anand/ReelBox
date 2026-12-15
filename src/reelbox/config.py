@@ -21,8 +21,13 @@ def load_style(path: Path | None = None) -> Style:
         )
     try:
         data = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
-        return Style.model_validate(data)
+        style = Style.model_validate(data)
     except (yaml.YAMLError, ValidationError) as err:
         raise StageError(
             f"The style guide {target.name} has a problem: {err}", "Fix the file."
         ) from err
+    style.base_dir = str(target.resolve().parent)
+    font = Path(style.base_dir) / style.captions.font_file
+    if not font.is_file():
+        raise StageError(f"Caption font not found: {font}.", "Fix captions.font_file.")
+    return style

@@ -74,6 +74,7 @@ class Job(BaseModel):
     stages: list[StageRecord] = Field(default_factory=list)
     message: str = ""
     warnings: list[str] = Field(default_factory=list)
+    output: Output | None = None
 
 
 class Word(BaseModel):
@@ -123,7 +124,129 @@ class TranscriptionStyle(BaseModel):
     beam_size: int = Field(ge=1)
 
 
+class PacingStyle(BaseModel):
+    max_pause_ms: int = Field(ge=0)  # longer gaps between words are shortened to this
+    sentence_pause_ms: int = Field(ge=0)  # allowance after . ! ? so points can land
+    lead_in_ms: int = Field(ge=0)  # kept before the first word
+    tail_ms: int = Field(ge=0)  # kept after the last word
+    max_length_s: float = Field(gt=0)
+    drop_fillers: bool
+    fillers: dict[str, list[str]]  # language -> filler words, lower case
+
+
+class CaptionStyle(BaseModel):
+    font_file: str  # relative to the style file's folder
+    font_name: str  # family name inside the font file
+    font_size: int = Field(gt=0)  # at 1080x1920; shrunk per caption if a line is too wide
+    min_font_size: int = Field(gt=0)
+    max_chars: int = Field(gt=0)  # per line
+    max_lines: int = Field(ge=1)
+    min_duration_s: float = Field(ge=0)
+    max_duration_s: float = Field(gt=0)
+    color: str  # #RRGGBB
+    outline_color: str
+    outline_px: int = Field(ge=0)
+    shadow_px: int = Field(ge=0)
+    line_spacing: float = Field(gt=0)  # line height as a multiple of font size
+
+
+class SafeZone(BaseModel):
+    """Fractions of the 9:16 frame that Instagram's UI may cover."""
+
+    top: float = Field(ge=0, lt=0.5)
+    bottom: float = Field(ge=0, lt=0.5)
+    left: float = Field(ge=0, lt=0.5)
+    right: float = Field(ge=0, lt=0.5)
+
+
+class EncodeStyle(BaseModel):
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
+    crf: int = Field(ge=0, le=51)
+    preset: str
+
+
+class RenderStyle(BaseModel):
+    fps: int = Field(gt=0)
+    final: EncodeStyle
+    preview: EncodeStyle
+    audio_bitrate: str
+    loudness_lufs: float
+    true_peak_db: float
+    loudness_range: float = Field(gt=0)
+    fade_ms: int = Field(ge=0)  # tiny audio fade at every cut, avoids clicks
+
+
 class Style(BaseModel):
     """The style guide, loaded from config/style.yaml. Later milestones add sections."""
 
     transcription: TranscriptionStyle
+    pacing: PacingStyle
+    captions: CaptionStyle
+    safe_zone: SafeZone
+    render: RenderStyle
+    base_dir: str = ""  # set by the loader: folder of the style file, for relative paths
+
+
+class Segment(BaseModel):
+    """A kept stretch of the source, in source seconds."""
+
+    start: float = Field(ge=0)
+    end: float = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _positive(self) -> Segment:
+        if self.end <= self.start:
+            raise ValueError(f"segment ends ({self.end}) at or before it starts ({self.start})")
+        return self
+
+    @property
+    def duration(self) -> float:
+        return self.end - self.start
+
+
+class CaptionChunk(BaseModel):
+    """Text shown together. Times are source seconds; render maps them to output time."""
+
+    start: float = Field(ge=0)
+    end: float = Field(ge=0)
+    lines: list[str] = Field(min_length=1)
+    word_indices: list[int] = Field(min_length=1)  # into Transcript.words
+
+
+class EditPlan(BaseModel):
+    """Stored as jobs/<id>/edit_plan.json. Segments are in output order."""
+
+    segments: list[Segment] = Field(min_length=1)
+    captions: list[CaptionChunk]
+    dropped_words: list[int] = Field(default_factory=list)  # fillers removed, Transcript indices
+    hook: Segment | None = None  # set by M5
+    source: str = "rules"  # "rules" or "llm" (M5)
+
+    @property
+    def duration(self) -> float:
+        return sum(s.duration for s in self.segments)
+
+
+class CropBox(BaseModel):
+    x: int = Field(ge=0)
+    y: int = Field(ge=0)
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
+
+
+class Framing(BaseModel):
+    """Stored as jobs/<id>/framing.json. Pixel values are in the upright source frame."""
+
+    source_width: int = Field(gt=0)
+    source_height: int = Field(gt=0)
+    crop: CropBox
+    method: str = "center"  # "center" (M3) or "face" (M4)
+
+
+class Output(BaseModel):
+    path: str
+    kind: str  # "final" or "preview"
+    width: int
+    height: int
+    duration_s: float

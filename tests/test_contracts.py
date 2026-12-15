@@ -4,7 +4,17 @@ import pytest
 from pydantic import ValidationError
 
 from reelbox.config import load_style
-from reelbox.contracts import Job, JobStatus, MediaInfo, StageError, Transcript, Word
+from reelbox.contracts import (
+    CaptionChunk,
+    EditPlan,
+    Job,
+    JobStatus,
+    MediaInfo,
+    Segment,
+    StageError,
+    Transcript,
+    Word,
+)
 
 HASH = "a" * 64
 
@@ -63,3 +73,27 @@ def test_word_must_not_end_before_it_starts() -> None:
 def test_style_file_loads() -> None:
     style = load_style(Path("config/style.yaml"))
     assert style.transcription.languages == ["en", "de"]
+
+
+def test_style_has_m3_sections_and_font() -> None:
+    style = load_style(Path("config/style.yaml"))
+    assert style.render.final.width == 1080 and style.render.final.height == 1920
+    assert (Path(style.base_dir) / style.captions.font_file).is_file()
+    assert "äh" in style.pacing.fillers["de"]
+
+
+def test_missing_font_is_reported(tmp_path: Path) -> None:
+    text = Path("config/style.yaml").read_text().replace("fonts/Montserrat-Bold.ttf", "nope.ttf")
+    (tmp_path / "style.yaml").write_text(text)
+    with pytest.raises(StageError, match="Caption font not found"):
+        load_style(tmp_path / "style.yaml")
+
+
+def test_segments_and_plan_duration() -> None:
+    plan = EditPlan(
+        segments=[Segment(start=0, end=1.5), Segment(start=3, end=4)],
+        captions=[CaptionChunk(start=0, end=1, lines=["Hi"], word_indices=[0])],
+    )
+    assert plan.duration == pytest.approx(2.5)
+    with pytest.raises(ValidationError):
+        Segment(start=2, end=2)
