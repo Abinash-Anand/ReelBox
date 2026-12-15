@@ -1,0 +1,25 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(node_modules/**)",
+      "Read(.venv/**)",
+      "Read(venv/**)",
+      "Read(__pycache__/**)",
+      "Read(.pytest_cache/**)",
+      "Read(.next/**)"
+    ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/o1-session-start.sh\""
+          }
+        ]
+      }
+    ]
+  }
+}
