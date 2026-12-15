@@ -27,5 +27,5 @@ Max 40 lines. Update before each milestone commit and commit it with the code.
 
 ## Open questions
 - User decisions D1–D5 in `docs/TASKLIST.md`.
-- PR [#3](https://github.com/Abinash-Anand/ReelBox/pull/3) (watch folder, sentence split) open for the user to merge; default branch still `claude/optimistic-bell-wuzs0p` (user to rename to `main`).
+- PRs #1–#3 merged; the planning docs (`docs/TASKLIST.md`, `docs/features/`) are on `claude/peaceful-curie-h2vp8g`, not yet in a PR. Default branch still `claude/optimistic-bell-wuzs0p` (user to rename to `main`).
 - A 10–15 s face close-up from the user, for a real framing test.

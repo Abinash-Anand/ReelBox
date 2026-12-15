@@ -18,7 +18,8 @@ small fixes don't.
 - [ ] Fix the mypy error in `tests/test_frame.py:103` (`list` passed where `Sequence` is wanted). Done when: `mypy src tests` is clean.
 - [ ] Make the pre-commit check `ruff check src tests && mypy src tests` (CLAUDE.md command table).
 - [ ] SPEC: move themes, multi-clip assembly, output formats and the tuning harness into scope, with acceptance checks taken from the feature docs.
-- [ ] PR [#3](https://github.com/Abinash-Anand/ReelBox/pull/3) merged (user); default branch renamed to `main` (user, GitHub settings).
+- [x] PR [#3](https://github.com/Abinash-Anand/ReelBox/pull/3) merged (user).
+- [ ] Default branch renamed to `main` (user, GitHub settings).
 
 ## Phase 1: Audio peak fix (SPEC check 5)
 - [ ] True peak ≤ −1 dBTP after AAC encoding. In `media.render_reel`: measure the encoded file; if over, re-encode only the audio with a correction and copy the video stream; at most 2 tries, then a warning. Done when: the hackathon clip and every fixture pass both loudness checks (`tests/test_render.py`, slow test on a quiet fixture).
