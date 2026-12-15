@@ -1,6 +1,6 @@
 # Feature: tuning harness
 
-Status: approved (user delegated all decisions, 2026-12-15)
+Status: built (2026-12-15)
 Spec link: `docs/SPEC.md`, new acceptance items (added in Phase 0); `docs/TASKLIST.md` Phase 2
 
 ## Goal
@@ -9,7 +9,7 @@ one change, so tuning is a measured hill climb instead of guesswork.
 
 ## Behavior
 - `reelbox eval <job>` prints hard checks (pass/fail) and soft metrics, and writes
-  `jobs/<id>/evals/<label>.json` plus `contact.png` (one frame every 2 s, and the frames
+  `jobs/<id>/evals/<label>.json` plus `<label>.png` (one frame every 2 s, and the frames
   either side of every cut). The label defaults to the time of the run.
 - `reelbox eval <job> --label baseline`, later `--against baseline`: a before/after table,
   each metric marked better, worse or same.

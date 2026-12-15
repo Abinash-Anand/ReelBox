@@ -1,0 +1,7 @@
+# Tuning set for `reelbox eval --set tuning/clips.yaml` (copy this file; clips.yaml stays local).
+# Lists finished job ids only. The recordings and Reels stay on your machine, never in git.
+# Score tuning changes on `tune`; check them once on `held_out` before keeping them.
+jobs_dir: jobs            # optional; default is reelbox --jobs-dir
+tune:
+  - f942a9d32d99-v1       # e.g. a stage talk
+held_out: []

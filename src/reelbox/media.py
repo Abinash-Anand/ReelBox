@@ -195,10 +195,14 @@ def _audio_chain(segments: list[tuple[float, float]], fade_s: float) -> str:
     for i, (start, end) in enumerate(segments):
         fade = min(fade_s, (end - start) / 4)
         out_start = max(end - start - fade, 0)
+        # afade reads d=0 as "unset" and fades over 44100 samples instead: leave it out.
+        fades = (
+            f",afade=t=in:st=0:d={fade:.4f},afade=t=out:st={out_start:.6f}:d={fade:.4f}"
+            if fade >= 0.0001 else ""
+        )
         parts.append(
             f"[as{i}]atrim=start={start:.6f}:end={end:.6f},asetpts=PTS-STARTPTS,"
-            f"aformat=sample_fmts=fltp:channel_layouts=stereo,"
-            f"afade=t=in:st=0:d={fade:.4f},afade=t=out:st={out_start:.6f}:d={fade:.4f}[a{i}]"
+            f"aformat=sample_fmts=fltp:channel_layouts=stereo{fades}[a{i}]"
         )
     parts.append("".join(f"[a{i}]" for i in range(n)) + f"concat=n={n}:v=0:a=1[ac]")
     return ";\n".join(parts)
@@ -207,10 +211,12 @@ def _audio_chain(segments: list[tuple[float, float]], fade_s: float) -> str:
 def measure_loudness(
     source: Path, workdir: Path, segments: list[tuple[float, float]] | None = None,
     target_i: float = -14.0, target_tp: float = -1.0, target_lra: float = 11.0,
+    fade_s: float = 0.0,
 ) -> LoudnessStats:
-    """Loudness of the cut audio (or the whole file when segments is None)."""
+    """Loudness of the cut audio (or the whole file when segments is None). Pass the render's
+    `fade_s` so the measured audio is exactly the audio that gets levelled."""
     if segments:
-        chain = _audio_chain(segments, 0.0) + ";\n[ac]"
+        chain = _audio_chain(segments, fade_s) + ";\n[ac]"
     else:
         chain = "[0:a]"
     graph = chain + f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}:print_format=json[out]"
@@ -232,7 +238,8 @@ def _loudnorm(
     norm = f"loudnorm=I={render.loudness_lufs}:TP={true_peak_db}:LRA={render.loudness_range}"
     if two_pass:
         stats = measure_loudness(
-            source, workdir, segments, render.loudness_lufs, true_peak_db, render.loudness_range
+            source, workdir, segments, render.loudness_lufs, true_peak_db, render.loudness_range,
+            fade_s=render.fade_ms / 1000,
         )
         norm += (
             f":measured_I={stats.integrated}:measured_TP={stats.true_peak}"
@@ -378,3 +385,36 @@ def sample_frames(
         stderr = proc.stderr.read().decode(errors="replace") if proc.stderr else ""
         if proc.wait() != 0 and index == 0:
             raise StageError(f"Couldn't read frames from {source.name}: {stderr.strip()[-200:]}")
+
+
+_MOMENTARY = re.compile(r"\bt:\s*([0-9.]+)\s+TARGET:.*?\bM:\s*(-?[0-9.]+|-?inf)")
+
+
+def momentary_loudness(path: Path) -> list[tuple[float, float]]:
+    """(seconds, momentary loudness in LUFS over the 400 ms before it), every 100 ms."""
+    cmd = [_require("ffmpeg"), "-hide_banner", "-nostats", "-i", str(path),
+           "-vn", "-af", "ebur128", "-f", "null", "-"]
+    stderr = _run_ffmpeg(cmd, "Loudness timeline")
+    points = []
+    for match in _MOMENTARY.finditer(stderr):
+        value = float(match.group(2))
+        points.append((float(match.group(1)), value if value > -200 else -200.0))
+    return points
+
+
+def grab_frame(path: Path, t: float, width: int, height: int) -> NDArray[np.uint8]:
+    """One RGB frame of the video at `t` seconds, scaled to width x height."""
+    cmd = [
+        _require("ffmpeg"), "-hide_banner", "-loglevel", "error", "-ss", f"{max(0.0, t):.3f}",
+        "-i", str(path), "-frames:v", "1", "-vf", f"scale={width}:{height}",
+        "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, timeout=FFPROBE_TIMEOUT_S, check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise StageError(f"Reading a frame of {path.name} timed out.") from exc
+    size = width * height * 3
+    if result.returncode != 0 or len(result.stdout) < size:
+        detail = result.stderr.decode(errors="replace").strip()[-200:] or "no frame there"
+        raise StageError(f"Couldn't read the frame at {t:.2f} s of {path.name}: {detail}")
+    return np.frombuffer(result.stdout[:size], dtype=np.uint8).reshape(height, width, 3)

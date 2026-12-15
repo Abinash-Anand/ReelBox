@@ -8,7 +8,7 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
-from reelbox.contracts import StageError, Style
+from reelbox.contracts import ClipSet, StageError, Style
 
 # Works for the repo checkout and editable installs: <repo>/config/style.yaml.
 DEFAULT_STYLE_PATH = Path(__file__).resolve().parents[2] / "config" / "style.yaml"
@@ -75,3 +75,14 @@ def load_style(path: Path | None = None, mood: str | None = None) -> Style:
     if not model.is_file():
         raise StageError(f"Face model not found: {model}.", "Fix framing.face_model.")
     return style
+
+
+def load_clip_set(path: Path) -> ClipSet:
+    if not path.is_file():
+        raise StageError(f"Tuning set not found: {path}.", "See tuning/clips.example.yaml.")
+    try:
+        return ClipSet.model_validate(_read_yaml(path))
+    except ValidationError as err:
+        raise StageError(
+            f"The tuning set {path.name} has a problem: {err}", "Fix the file."
+        ) from err

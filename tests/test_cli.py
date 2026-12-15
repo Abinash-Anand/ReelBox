@@ -5,9 +5,9 @@ from pathlib import Path
 import pytest
 
 from conftest import FakeTranscriber
-from reelbox import cli
+from reelbox import cli, evaluate
 from reelbox.cli import main
-from reelbox.contracts import EditPlan, JobStatus, Word
+from reelbox.contracts import EditPlan, EvalReport, JobStatus, Word
 from reelbox.llm import LLMError
 from reelbox.store import list_jobs, load_job
 
@@ -383,3 +383,40 @@ def test_watch_can_leave_recordings_in_place(
 def test_watch_needs_a_folder(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert _run(tmp_path, "watch", str(tmp_path / "missing")) == 1
     assert "isn't a folder" in capsys.readouterr().err
+
+
+def test_eval_against_marks_better_and_worse(
+    clips: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert _run(tmp_path, "run", str(clips["ok"])) == 0
+    [job] = list_jobs(tmp_path / "jobs")
+    assert _run(tmp_path, "eval", job.id, "--label", "base") == 0
+    assert (tmp_path / "jobs" / job.id / "evals" / "base.json").is_file()
+    assert (tmp_path / "jobs" / job.id / "evals" / "base.png").is_file()
+    base = EvalReport.model_validate_json(
+        (tmp_path / "jobs" / job.id / "evals" / "base.json").read_text())
+    worse = dict(base.metrics, longest_pause_ms=base.metrics["longest_pause_ms"] + 200,
+                 true_peak_db=base.metrics["true_peak_db"] - 1)
+    changed = base.model_copy(update={"metrics": worse, "label": "next"})
+    monkeypatch.setattr(evaluate, "evaluate", lambda *a: changed)
+    capsys.readouterr()
+    assert _run(tmp_path, "eval", job.id, "--label", "next", "--against", "base",
+                "--no-sheet") == 0
+    lines = {line.split()[0]: line for line in capsys.readouterr().out.splitlines()[1:]
+             if line.strip() and not line.startswith("  Saved")}
+    assert lines["longest_pause_ms"].endswith("WORSE")
+    assert lines["true_peak_db"].endswith("better")
+    assert lines["length_s"].endswith("same")
+
+
+def test_eval_explains_unfinished_jobs_and_bad_arguments(
+    clips: dict[str, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run(tmp_path, "eval") == 2
+    assert _run(tmp_path, "eval", "nope") == 1
+    assert "No job called nope" in capsys.readouterr().err
+    _run(tmp_path, "run", str(clips["silent"]))
+    [job] = list_jobs(tmp_path / "jobs")
+    assert _run(tmp_path, "eval", job.id) == 1
+    assert "--from" in capsys.readouterr().err

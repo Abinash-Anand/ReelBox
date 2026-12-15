@@ -232,6 +232,18 @@ class WatchStyle(BaseModel):
         return value
 
 
+class EvalStyle(BaseModel):
+    """Settings for `reelbox eval` (the tuning harness)."""
+
+    word_cut_tolerance_ms: float = Field(ge=0)  # a cut this close to a word's edge isn't "inside"
+    silence_lufs: float  # momentary loudness below this is silence (no jump measured there)
+    jitter_deadband: float = Field(ge=0)  # crop moves below this share of its width per frame
+    contact_every_s: float = Field(gt=0)  # contact sheet: one frame every this many seconds
+    contact_tile_width: int = Field(gt=0)  # tile size; height follows 9:16
+    contact_columns: int = Field(gt=0)
+    same_within: float = Field(ge=0)  # before/after: relative changes below this are "same"
+
+
 class Style(BaseModel):
     """The style guide, loaded from config/style.yaml, with a mood's overrides merged in."""
 
@@ -243,6 +255,7 @@ class Style(BaseModel):
     framing: FramingStyle
     llm: LLMStyle
     watch: WatchStyle
+    eval: EvalStyle
     mood: str | None = None  # set by the loader
     base_dir: str = ""  # set by the loader: folder of the style file, for relative paths
 
@@ -350,3 +363,26 @@ class Output(BaseModel):
     width: int
     height: int
     duration_s: float
+
+
+class EvalReport(BaseModel):
+    """Scores for one finished job. Stored as jobs/<id>/evals/<label>.json."""
+
+    job_id: str
+    label: str
+    created_at: datetime = Field(default_factory=utc_now)
+    style_digest: str  # sha256 of the merged style the job was scored with
+    kind: str  # "final" or "preview"
+    hard: dict[str, bool]  # SPEC checks: pass or fail
+    metrics: dict[str, float]  # soft numbers for tuning; ones that can't be computed are left out
+    skipped: list[str] = Field(default_factory=list)  # checks left out, with the reason
+
+
+class ClipSet(BaseModel):
+    """A tuning set (tuning/clips.yaml): finished jobs to score, kept apart as tune / held out.
+
+    Lists job ids only; the recordings stay local and are never committed."""
+
+    jobs_dir: str | None = None  # default: the --jobs-dir given to reelbox
+    tune: list[str] = Field(min_length=1)
+    held_out: list[str] = Field(default_factory=list)

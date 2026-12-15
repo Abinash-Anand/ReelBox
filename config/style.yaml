@@ -87,3 +87,13 @@ watch:
   poll_interval_s: 2    # how often `reelbox watch` checks the folder
   settle_s: 5           # a recording must stop changing this long first (still being copied otherwise)
   done_folder: done     # finished recordings move here (inside the watched folder); "" leaves them
+
+# `reelbox eval`: scores a finished job for tuning (docs/features/tuning-harness.md).
+eval:
+  word_cut_tolerance_ms: 30   # a cut closer than this to a word's edge doesn't count as inside it
+  silence_lufs: -50           # quieter moments are silence: no loudness jump measured at cuts there
+  jitter_deadband: 0.002      # crop moves smaller than this share of its width per frame are stillness
+  contact_every_s: 2          # contact sheet: a frame every 2 s, plus both sides of every cut
+  contact_tile_width: 180
+  contact_columns: 8
+  same_within: 0.01           # before/after table: changes under 1% count as "same"

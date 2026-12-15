@@ -1,0 +1,387 @@
+"""Scores a finished job the same way every time, so tuning is a measured hill climb.
+
+Reads the job's files and its Reel; never changes job status (only cli.py does that).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import math
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+from reelbox import media
+from reelbox.contracts import (
+    EditPlan,
+    EvalReport,
+    EvalStyle,
+    Framing,
+    Job,
+    JobStatus,
+    Segment,
+    StageError,
+    Style,
+    Transcript,
+)
+from reelbox.geometry import crop_at
+from reelbox.stages import frame, plan, render, transcribe
+from reelbox.store import load_artifact, save_artifact
+from reelbox.timeline import output_duration, to_output, to_source
+
+EVALS_DIR = "evals"
+
+# Which way is better for each soft metric; None means it depends on the mood (just "changed").
+DIRECTION: dict[str, str | None] = {
+    "loudness_error_lu": "lower",
+    "true_peak_db": "lower",
+    "cut_jump_db_max": "lower",
+    "cut_jump_db_mean": "lower",
+    "longest_pause_ms": "lower",
+    "crop_speed_p95": "lower",
+    "crop_reversals_per_s": "lower",
+    "caption_lag_ms": "lower",
+    "shortest_segment_s": None,
+    "cuts_per_min": None,
+    "zooms_per_min": None,
+    "length_s": None,
+    "length_share": None,
+    "words_kept_share": None,
+}
+
+
+def style_digest(style: Style) -> str:
+    return hashlib.sha256(style.model_dump_json(exclude={"base_dir"}).encode()).hexdigest()
+
+
+def default_label() -> str:
+    return datetime.now().strftime("%Y%m%d-%H%M%S")
+
+
+def ensure_done(job: Job) -> Path:
+    """The job's Reel, or a plain error naming the stage to rerun."""
+    if job.status is not JobStatus.DONE or job.output is None:
+        stage = next((r.name for r in reversed(job.stages) if r.status is not JobStatus.DONE),
+                     "render")
+        raise StageError(
+            f"Job {job.id} isn't finished ({job.status.value}).",
+            f"Run: reelbox rerun {job.id} --from {stage}",
+        )
+    reel = Path(job.output.path)
+    if not reel.is_file():
+        raise StageError(
+            f"The Reel of {job.id} is gone: {reel}", f"Run: reelbox rerun {job.id} --from render"
+        )
+    return reel
+
+
+def cut_times(segments: list[Segment]) -> list[float]:
+    """Output seconds of every cut between segments."""
+    times, total = [], 0.0
+    for seg in segments[:-1]:
+        total += seg.duration
+        times.append(total)
+    return times
+
+
+def cuts_inside_words(
+    segments: list[Segment], transcript: Transcript, dropped: list[int], tolerance_s: float
+) -> list[str]:
+    """Words that a cut lands in the middle of (dropped fillers don't count)."""
+    skip = set(dropped)
+    hits = []
+    for i, word in enumerate(transcript.words):
+        if i in skip:
+            continue
+        for seg in segments:
+            for edge in (seg.start, seg.end):
+                if word.start + tolerance_s < edge < word.end - tolerance_s:
+                    hits.append(f"{word.text} ({edge:.2f} s)")
+    return hits
+
+
+def _kept_words(plan_: EditPlan, transcript: Transcript, segments: list[Segment],
+                tolerance_s: float) -> list[tuple[float, float, int]]:
+    """(output start, output end, index) of every word heard in the Reel, in output order."""
+    skip = set(plan_.dropped_words)
+    out = []
+    for i, word in enumerate(transcript.words):
+        if i in skip:
+            continue
+        if not any(s.start - tolerance_s <= word.start and word.end <= s.end + tolerance_s
+                   for s in segments):
+            continue
+        start = to_output(segments, word.start)
+        out.append((start, to_output(segments, word.end, not_before=start), i))
+    return sorted(out)
+
+
+def loudness_jumps(
+    timeline: list[tuple[float, float]], cuts: list[float], silence_lufs: float
+) -> list[float]:
+    """Momentary loudness change across each cut: the 400 ms ending at it vs the 400 ms after."""
+    if not timeline:
+        return []
+    times = np.array([t for t, _ in timeline])
+    values = np.array([v for _, v in timeline])
+
+    def at(t: float) -> float:
+        return float(values[int(np.abs(times - t).argmin())])
+
+    jumps = []
+    for cut in cuts:
+        before, after = at(cut), at(cut + 0.4)
+        if before > silence_lufs and after > silence_lufs:
+            jumps.append(abs(after - before))
+    return jumps
+
+
+def crop_motion(
+    framing: Framing, segments: list[Segment], fps: int, deadband: float
+) -> tuple[float, float]:
+    """(95th percentile crop speed in crop widths per second, direction reversals per second).
+
+    Steps that cross a cut are left out: a jump there is a new shot, not a moving frame.
+    """
+    duration = output_duration(segments)
+    frames = max(2, round(duration * fps))
+    cuts = cut_times(segments)
+    centres = []
+    for k in range(frames):
+        box = crop_at(framing, to_source(segments, k / fps), with_zooms=False)
+        centres.append((box.x + box.width / 2, box.y + box.height / 2, box.width))
+    speeds, signs = [], []
+    for k in range(1, frames):
+        a, b = (k - 1) / fps, k / fps
+        if any(a < c <= b for c in cuts):
+            continue
+        (x0, y0, w), (x1, y1, _) = centres[k - 1], centres[k]
+        speeds.append(math.hypot(x1 - x0, y1 - y0) / w * fps)
+        step = (x1 - x0) / w
+        if abs(step) > deadband:
+            signs.append(1 if step > 0 else -1)
+    reversals = sum(1 for p, q in zip(signs, signs[1:], strict=False) if p != q)
+    p95 = float(np.percentile(speeds, 95)) if speeds else 0.0
+    return p95, reversals / duration if duration > 0 else 0.0
+
+
+@dataclass
+class JobFiles:
+    transcript: Transcript
+    plan: EditPlan
+    framing: Framing
+
+
+def load_files(job_dir: Path) -> JobFiles:
+    return JobFiles(
+        transcript=load_artifact(job_dir, transcribe.TRANSCRIPT_FILE, Transcript),
+        plan=load_artifact(job_dir, plan.PLAN_FILE, EditPlan),
+        framing=load_artifact(job_dir, frame.FRAMING_FILE, Framing),
+    )
+
+
+def evaluate(job: Job, job_dir: Path, style: Style, label: str) -> EvalReport:
+    """Hard checks and soft metrics for a finished job."""
+    reel = ensure_done(job)
+    assert job.output is not None
+    files = load_files(job_dir)
+    ev = style.eval
+    workdir = job_dir / EVALS_DIR
+    workdir.mkdir(parents=True, exist_ok=True)
+    kind = job.output.kind
+    segments = render.snap_segments(files.plan.segments, style.render.fps)
+    tolerance = ev.word_cut_tolerance_ms / 1000
+    hard: dict[str, bool] = {}
+    metrics: dict[str, float] = {}
+    skipped: list[str] = []
+
+    info = media.probe(reel)
+    encode = style.render.preview if kind == "preview" else style.render.final
+    hard["size"] = (info.width, info.height) == (encode.width, encode.height)
+    hard["fps"] = abs(info.fps - style.render.fps) < 0.01
+
+    level = media.measure_loudness(reel, workdir)
+    metrics["loudness_error_lu"] = round(abs(level.integrated - style.render.loudness_lufs), 2)
+    metrics["true_peak_db"] = level.true_peak
+    hard["loudness"] = metrics["loudness_error_lu"] <= style.render.loudness_tolerance
+    hard["true_peak"] = level.true_peak <= style.render.true_peak_db
+    if kind == "preview":
+        skipped.append("preview: loudness is one-pass, size is the preview size")
+
+    hard["no_cut_inside_word"] = not cuts_inside_words(
+        segments, files.transcript, files.plan.dropped_words, tolerance
+    )
+
+    layouts, _ = render.layout_captions(files.plan.captions, segments, style)
+    shown = [lay for lay in layouts if lay.end > lay.start]
+    slack = 1 / style.render.fps
+    hard["captions_long_enough"] = all(
+        lay.end - lay.start >= style.captions.min_duration_s - slack for lay in shown
+    )
+    zone = render.safe_box(style.safe_zone)
+    hard["captions_in_safe_zone"] = all(
+        lay.box.left >= zone.left - 0.5 and lay.box.right <= zone.right + 0.5
+        and lay.box.top >= zone.top - 0.5 and lay.box.bottom <= zone.bottom + 0.5
+        for lay in shown
+    )
+    if files.plan.source == "llm" and files.plan.hook is not None:
+        hook = files.plan.hook
+        hard["hook_first"] = abs(files.plan.segments[0].start - hook.start) < tolerance
+    else:
+        skipped.append("hook_first: rule plan, no hook picked")
+
+    cuts = cut_times(segments)
+    jumps = loudness_jumps(media.momentary_loudness(reel), cuts, ev.silence_lufs)
+    if jumps:
+        metrics["cut_jump_db_max"] = round(max(jumps), 2)
+        metrics["cut_jump_db_mean"] = round(sum(jumps) / len(jumps), 2)
+    length = output_duration(segments)
+    metrics["length_s"] = round(length, 2)
+    metrics["length_share"] = round(length / style.pacing.max_length_s, 3)
+    metrics["shortest_segment_s"] = round(min(s.duration for s in segments), 2)
+    metrics["cuts_per_min"] = round(len(cuts) / length * 60, 2)
+    metrics["zooms_per_min"] = round(len(files.framing.zooms) / length * 60, 2)
+
+    words = _kept_words(files.plan, files.transcript, segments, tolerance)
+    if words:
+        gaps = [b[0] - a[1] for a, b in zip(words, words[1:], strict=False)]
+        metrics["longest_pause_ms"] = round(max(gaps, default=0.0) * 1000)
+        metrics["words_kept_share"] = round(len(words) / len(files.transcript.words), 3)
+    lags = []
+    for chunk, lay in zip(files.plan.captions, layouts, strict=True):
+        first = files.transcript.words[chunk.word_indices[0]]
+        lags.append(abs(lay.start - to_output(segments, first.start)))
+    if lags:
+        metrics["caption_lag_ms"] = round(sum(lags) / len(lags) * 1000, 1)
+
+    speed, reversals = crop_motion(files.framing, segments, style.render.fps, ev.jitter_deadband)
+    metrics["crop_speed_p95"] = round(speed, 4)
+    metrics["crop_reversals_per_s"] = round(reversals, 3)
+
+    return EvalReport(
+        job_id=job.id, label=label, style_digest=style_digest(style), kind=kind,
+        hard=hard, metrics=metrics, skipped=skipped,
+    )
+
+
+def save_report(job_dir: Path, report: EvalReport) -> Path:
+    return save_artifact(job_dir / EVALS_DIR, f"{report.label}.json", report)
+
+
+def load_report(job_dir: Path, label: str) -> EvalReport:
+    path = job_dir / EVALS_DIR / f"{label}.json"
+    if not path.is_file():
+        raise StageError(f"No saved evaluation called {label!r} for this job.",
+                         f"Saved ones are in {job_dir / EVALS_DIR}.")
+    return load_artifact(job_dir / EVALS_DIR, f"{label}.json", EvalReport)
+
+
+@dataclass
+class Row:
+    name: str
+    before: float | bool | None
+    after: float | bool | None
+    verdict: str  # better, worse, same, changed, new, gone
+
+
+def compare(before: EvalReport, after: EvalReport, same_within: float) -> list[Row]:
+    """Before/after rows: hard checks first, then metrics, each marked better/worse/same."""
+    rows = []
+    for name in sorted(set(before.hard) | set(after.hard)):
+        b, a = before.hard.get(name), after.hard.get(name)
+        if b is None or a is None:
+            verdict = "new" if b is None else "gone"
+        else:
+            verdict = "same" if a == b else ("better" if a else "worse")
+        rows.append(Row(name, b, a, verdict))
+    for name in sorted(set(before.metrics) | set(after.metrics)):
+        bm, am = before.metrics.get(name), after.metrics.get(name)
+        if bm is None or am is None:
+            rows.append(Row(name, bm, am, "new" if bm is None else "gone"))
+            continue
+        scale = max(abs(bm), abs(am), 1e-9)
+        if abs(am - bm) / scale <= same_within:
+            verdict = "same"
+        elif DIRECTION.get(name) is None:
+            verdict = "changed"
+        else:
+            lower_better = DIRECTION[name] == "lower"
+            verdict = "better" if (am < bm) == lower_better else "worse"
+        rows.append(Row(name, bm, am, verdict))
+    return rows
+
+
+@dataclass
+class GroupTotals:
+    jobs: int
+    hard_passed: int
+    hard_total: int
+    means: dict[str, float]
+
+
+def group_totals(reports: list[EvalReport]) -> GroupTotals:
+    names = sorted({n for r in reports for n in r.metrics})
+    means = {}
+    for name in names:
+        values = [r.metrics[name] for r in reports if name in r.metrics]
+        means[name] = round(sum(values) / len(values), 3)
+    return GroupTotals(
+        jobs=len(reports),
+        hard_passed=sum(sum(r.hard.values()) for r in reports),
+        hard_total=sum(len(r.hard) for r in reports),
+        means=means,
+    )
+
+
+def evaluate_set(
+    groups: dict[str, list[str]], score: Callable[[str], EvalReport]
+) -> dict[str, GroupTotals]:
+    """Totals per group (tune, held_out); a job is scored once even if listed twice."""
+    seen: dict[str, EvalReport] = {}
+    totals = {}
+    for group, job_ids in groups.items():
+        reports = []
+        for job_id in job_ids:
+            if job_id not in seen:
+                seen[job_id] = score(job_id)
+            reports.append(seen[job_id])
+        totals[group] = group_totals(reports)
+    return totals
+
+
+def contact_times(duration: float, cuts: list[float], every_s: float, fps: int) -> list[float]:
+    """Contact sheet frame times: every `every_s`, and the frames either side of each cut."""
+    last = max(0.0, duration - 1 / fps)
+    times = {round(k * every_s, 2) for k in range(int(duration / every_s) + 1)}
+    for cut in cuts:
+        times.add(round(max(0.0, cut - 1 / fps), 2))
+        times.add(round(min(last, cut + 0.5 / fps), 2))
+    return sorted(t for t in times if t <= last)
+
+
+def contact_sheet(reel: Path, cuts: list[float], duration: float, fps: int, ev: EvalStyle,
+                  target: Path) -> Path:
+    """A grid of frames from the Reel, each labelled with its time; cut frames marked."""
+    width = ev.contact_tile_width // 2 * 2
+    height = round(width * 16 / 9) // 2 * 2
+    times = contact_times(duration, cuts, ev.contact_every_s, fps)
+    cols = ev.contact_columns
+    rows = math.ceil(len(times) / cols)
+    sheet = Image.new("RGB", (cols * width, rows * height), "black")
+    draw = ImageDraw.Draw(sheet)
+    near_cut = {t for t in times if any(abs(t - c) <= 1.5 / fps for c in cuts)}
+    for i, t in enumerate(times):
+        x, y = (i % cols) * width, (i // cols) * height
+        sheet.paste(Image.fromarray(media.grab_frame(reel, t, width, height)), (x, y))
+        colour = "red" if t in near_cut else "white"
+        draw.rectangle((x, y, x + 64, y + 16), fill="black")
+        draw.text((x + 3, y + 2), f"{t:.2f}s", fill=colour)
+        if t in near_cut:
+            draw.rectangle((x, y, x + width - 1, y + height - 1), outline="red", width=2)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    sheet.save(target)
+    return target

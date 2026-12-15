@@ -12,10 +12,12 @@ from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
 
-from reelbox.config import load_style
+from reelbox import evaluate
+from reelbox.config import load_clip_set, load_style
 from reelbox.contracts import (
     CachedPick,
     EditPlan,
+    EvalReport,
     Framing,
     Job,
     JobStatus,
@@ -389,6 +391,95 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _fmt(value: float | bool | None) -> str:
+    if value is None:
+        return "-"
+    if isinstance(value, bool):
+        return "pass" if value else "FAIL"
+    return f"{value:g}"
+
+
+def _score(job_id: str, jobs_root: Path, args: argparse.Namespace, label: str,
+           sheet: bool) -> tuple[EvalReport, Path]:
+    try:
+        job = load_job(jobs_root, job_id)
+    except FileNotFoundError:
+        raise StageError(f"No job called {job_id}.", "List jobs with: reelbox status") from None
+    style = load_style(args.style, args.mood or job.mood)
+    folder = job_dir(jobs_root, job.id)
+    report = evaluate.evaluate(job, folder, style, label)
+    evaluate.save_report(folder, report)
+    if sheet and job.output is not None:
+        files = evaluate.load_files(folder)
+        segments = render.snap_segments(files.plan.segments, style.render.fps)
+        evaluate.contact_sheet(
+            Path(job.output.path), evaluate.cut_times(segments),
+            sum(s.duration for s in segments), style.render.fps, style.eval,
+            folder / evaluate.EVALS_DIR / f"{label}.png",
+        )
+    return report, folder
+
+
+def _eval_one(args: argparse.Namespace, label: str) -> int:
+    jobs_root: Path = args.jobs_dir
+    report, folder = _score(args.job_id, jobs_root, args, label, sheet=not args.no_sheet)
+    passed = sum(report.hard.values())
+    print(f"Evaluated {report.job_id} as '{label}' "
+          f"({report.kind}, style {report.style_digest[:12]}).")
+    if args.against:
+        before = evaluate.load_report(folder, args.against)
+        style = load_style(args.style, args.mood or load_job(jobs_root, report.job_id).mood)
+        rows = evaluate.compare(before, report, style.eval.same_within)
+        print(f"  {'':<24}{args.against:>12}{label:>16}")
+        for row in rows:
+            mark = {"better": "  better", "worse": "  WORSE"}.get(row.verdict, f"  {row.verdict}")
+            print(f"  {row.name:<24}{_fmt(row.before):>12}{_fmt(row.after):>16}{mark}")
+    else:
+        print(f"  Hard checks: {passed}/{len(report.hard)} passed")
+        for name, ok in report.hard.items():
+            print(f"    {_fmt(ok):<5} {name}")
+        print("  Metrics:")
+        for name, value in report.metrics.items():
+            print(f"    {name:<24}{value:g}")
+    for note in report.skipped:
+        print(f"  Skipped {note}")
+    print(f"  Saved in {folder / evaluate.EVALS_DIR}")
+    return 0 if passed == len(report.hard) else 1
+
+
+def _eval_set(args: argparse.Namespace, label: str) -> int:
+    clips = load_clip_set(args.set)
+    jobs_root = Path(clips.jobs_dir) if clips.jobs_dir else args.jobs_dir
+    groups = {"tune": clips.tune, "held_out": clips.held_out}
+    totals = evaluate.evaluate_set(
+        {k: v for k, v in groups.items() if v},
+        lambda job_id: _score(job_id, jobs_root, args, label, sheet=False)[0],
+    )
+    names = sorted({n for t in totals.values() for n in t.means})
+    print(f"Evaluated the set {args.set.name} as '{label}'.")
+    print(f"  {'':<24}" + "".join(f"{g:>12}" for g in totals))
+    print(f"  {'jobs':<24}" + "".join(f"{t.jobs:>12}" for t in totals.values()))
+    print(f"  {'hard checks passed':<24}"
+          + "".join(f"{f'{t.hard_passed}/{t.hard_total}':>12}" for t in totals.values()))
+    for name in names:
+        print(f"  {name:<24}" + "".join(
+            f"{_fmt(t.means.get(name)):>12}" for t in totals.values()))
+    failed = any(t.hard_passed < t.hard_total for t in totals.values())
+    return 1 if failed else 0
+
+
+def cmd_eval(args: argparse.Namespace) -> int:
+    if bool(args.job_id) == bool(args.set):
+        print("Give a job id or --set <file>, not both.", file=sys.stderr)
+        return 2
+    label = args.label or evaluate.default_label()
+    try:
+        return _eval_set(args, label) if args.set else _eval_one(args, label)
+    except StageError as err:
+        print(f"Can't evaluate: {err}", file=sys.stderr)
+        return 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="reelbox", description="Raw recordings in, Reels out.")
     parser.add_argument("--jobs-dir", type=Path, default=DEFAULT_JOBS_DIR,
@@ -430,6 +521,17 @@ def build_parser() -> argparse.ArgumentParser:
     watch.add_argument("--refresh-llm", action="store_true",
                        help="ask the model again instead of reusing its saved answers")
     watch.set_defaults(func=cmd_watch)
+
+    ev = sub.add_parser("eval", help="score a finished job (or a tuning set) for tuning")
+    ev.add_argument("job_id", nargs="?")
+    ev.add_argument("--label", default=None,
+                    help="name for this score, e.g. baseline (default: date and time)")
+    ev.add_argument("--against", default=None,
+                    help="compare with an earlier score of the same job, by its label")
+    ev.add_argument("--set", type=Path, default=None,
+                    help="score every job in a tuning set file (tune / held_out)")
+    ev.add_argument("--no-sheet", action="store_true", help="skip the contact sheet")
+    ev.set_defaults(func=cmd_eval)
 
     status = sub.add_parser("status", help="list jobs and their status")
     status.add_argument("job_id", nargs="?")

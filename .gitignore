@@ -21,3 +21,6 @@ inbox/
 
 # Secrets
 .env
+
+# Local tuning set (job ids of real recordings)
+tuning/clips.yaml
