@@ -7,16 +7,18 @@ import pytest
 
 from conftest import FakeTranscriber
 from reelbox.config import load_style
-from reelbox.contracts import StageError, Transcript, TranscriptionStyle
+from reelbox.contracts import StageError, Transcript, TranscriptionStyle, Word
 from reelbox.stages.transcribe import (
     FasterWhisperBackend,
     clean_words,
+    merge_echoes,
     transcribe,
 )
 from reelbox.store import load_artifact
 
 STYLE = TranscriptionStyle(
-    model="tiny", device="cpu", compute_type="int8", languages=["en", "de"], beam_size=1
+    model="tiny", device="cpu", compute_type="int8", languages=["en", "de"], beam_size=1,
+    echo_max_probability=0.5, echo_max_gap_ms=50,
 )
 
 
@@ -50,6 +52,41 @@ def test_clean_words_fixes_whisper_quirks() -> None:
     ])
     assert [w.text for w in words] == ["Hi", "there"]
     assert (words[1].start, words[1].end, words[1].probability) == (0.1, 0.1, 1.0)
+
+
+def _w(text: str, start: float, end: float, prob: float = 0.9) -> Word:
+    return Word(text=text, start=start, end=end, probability=prob)
+
+
+def test_echo_is_merged_into_the_word_it_repeats() -> None:
+    # Seen with Whisper small: "No textbook." then a phantom "book." holding the real "book" audio.
+    words = [_w("No", 54.32, 54.54), _w("textbook.", 54.54, 54.92),
+             _w("book.", 54.92, 55.2, 0.24), _w("After", 55.66, 55.98)]
+    merged = merge_echoes(words, STYLE)
+    assert [w.text for w in merged] == ["No", "textbook.", "After"]
+    assert (merged[1].start, merged[1].end) == (54.54, 55.2)
+
+
+def test_echo_takes_its_punctuation_when_the_word_has_none() -> None:
+    merged = merge_echoes([_w("Totolisten", 1.0, 1.4), _w("Listen.", 1.4, 1.7, 0.3)], STYLE)
+    assert [(w.text, w.end) for w in merged] == [("Totolisten.", 1.7)]
+
+
+@pytest.mark.parametrize("second", [
+    _w("Fine", 1.0, 1.3, 0.2),  # the whole word again is a real repeat
+    _w("book", 1.0, 1.3, 0.9),  # confident
+    _w("book", 1.2, 1.5, 0.2),  # a pause before it
+    _w("k", 1.0, 1.1, 0.2),  # too short to tell
+])
+def test_real_words_are_not_merged(second: Word) -> None:
+    first = _w("fine" if second.text == "Fine" else "textbook", 0.6, 1.0)
+    assert len(merge_echoes([first, second], STYLE)) == 2
+
+
+def test_transcribe_merges_echoes(clips: dict[str, Path], tmp_path: Path) -> None:
+    words = [_w("No", 0.1, 0.3), _w("textbook.", 0.3, 0.6), _w("book.", 0.6, 0.8, 0.2)]
+    result = transcribe(tmp_path, clips["ok"], STYLE, FakeTranscriber(words=words))
+    assert [w.text for w in result.transcript.words] == ["No", "textbook."]
 
 
 def test_backend_rejects_wrong_sample_rate() -> None:

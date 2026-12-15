@@ -123,6 +123,10 @@ class TranscriptionStyle(BaseModel):
     compute_type: str
     languages: list[str] = Field(min_length=1)
     beam_size: int = Field(ge=1)
+    # A word that repeats the end of the word before it, touching it and at low confidence,
+    # is a Whisper echo ("textbook." + "book."): it is merged back into that word.
+    echo_max_probability: float = Field(ge=0, le=1)
+    echo_max_gap_ms: int = Field(ge=0)
 
 
 class PacingStyle(BaseModel):

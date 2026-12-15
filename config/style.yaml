@@ -7,6 +7,8 @@ transcription:
   compute_type: int8    # int8 is fast on CPU; float16 on a GPU
   languages: [en, de]   # languages you record in; others get a warning
   beam_size: 5
+  echo_max_probability: 0.5   # a low-confidence word repeating the previous word's end ("textbook. book.")
+  echo_max_gap_ms: 50         # ...and touching it, is merged into that word
 
 pacing:
   max_pause_ms: 350       # gaps between words longer than this are shortened to it
