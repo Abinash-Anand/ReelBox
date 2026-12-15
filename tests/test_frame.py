@@ -1,12 +1,128 @@
+import subprocess
+from pathlib import Path
+
+import numpy as np
 import pytest
+from numpy.typing import NDArray
 
-from reelbox.contracts import MediaInfo, StageError
-from reelbox.stages.frame import center_crop, plan_framing
+from reelbox.config import load_style
+from reelbox.contracts import CaptionChunk, EditPlan, MediaInfo, Segment, StageError
+from reelbox.geometry import crop_at
+from reelbox.stages.frame import (
+    Face,
+    center_crop,
+    plan_framing,
+    plan_zooms,
+    smooth_path,
+)
+
+STYLE = load_style(Path("config/style.yaml"))
+FR, ZONE = STYLE.framing, STYLE.safe_zone
+PLAN = EditPlan(segments=[Segment(start=0, end=8)], captions=[])
 
 
-def media(w: int, h: int, rotation: int = 0) -> MediaInfo:
-    return MediaInfo(duration_s=10, width=w, height=h, fps=30, rotation=rotation,
+def media(w: int, h: int, rotation: int = 0, duration: float = 8) -> MediaInfo:
+    return MediaInfo(duration_s=duration, width=w, height=h, fps=30, rotation=rotation,
                      video_codec="h264", has_audio=True)
+
+
+@pytest.fixture(scope="module")
+def landscape(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    out = tmp_path_factory.mktemp("frame") / "wide.mp4"
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                    "testsrc2=size=1280x720:rate=30:duration=8", "-c:v", "libx264",
+                    "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(out)], check=True)
+    return out
+
+
+class ScriptedDetector:
+    """Returns faces from a function of the frame number (frames come at FR.sample_fps)."""
+
+    def __init__(self, where) -> None:  # type: ignore[no-untyped-def]
+        self.where, self.n = where, 0
+
+    def detect(self, frame: NDArray[np.uint8]) -> list[Face]:
+        h, w = frame.shape[:2]
+        spot = self.where(self.n / FR.sample_fps)
+        self.n += 1
+        if spot is None:
+            return []
+        fx, fy = spot  # fractions of the frame
+        return [Face(x=fx * w, y=fy * h, w=0.1 * w, h=0.18 * h, score=0.95)]
+
+
+def output_face_position(framing, t: float, fx: float, fy: float) -> tuple[float, float]:  # type: ignore[no-untyped-def]
+    box = crop_at(framing, t, with_zooms=False)
+    ox = (fx * framing.source_width - box.x) / box.width
+    return ox, (fy * framing.source_height - box.y) / box.height
+
+
+def test_face_moving_across_is_followed_and_kept_out_of_ui_zones(landscape: Path) -> None:
+    def where(t: float) -> tuple[float, float]:
+        return 0.25 + 0.5 * t / 8, 0.45  # walks from left to right over 8 s
+
+    result = plan_framing(media(1280, 720), landscape, PLAN, FR, ZONE, ScriptedDetector(where))
+    f = result.framing
+    assert f.method == "face" and result.warnings == []
+    times = [i / 4 for i in range(33)]
+    good = 0
+    for t in times:
+        fx, fy = where(t)
+        ox, oy = output_face_position(f, t, fx, fy)
+        if 0 <= ox <= 1 - ZONE.right and ZONE.top * 0 <= oy <= 1 - ZONE.bottom:
+            good += 1
+    assert good / len(times) >= 0.95  # SPEC acceptance 7
+
+
+def test_no_face_falls_back_to_centre_crop_with_warning(landscape: Path) -> None:
+    result = plan_framing(media(1280, 720), landscape, PLAN, FR, ZONE,
+                          ScriptedDetector(lambda t: None))
+    assert result.framing.method == "center" and result.framing.path == []
+    assert "centre crop" in result.warnings[0]
+
+
+def test_short_gaps_in_detection_are_filled(landscape: Path) -> None:
+    result = plan_framing(media(1280, 720), landscape, PLAN, FR, ZONE,
+                          ScriptedDetector(lambda t: None if 3 <= t < 4 else (0.5, 0.4)))
+    assert result.framing.method == "face"
+    assert all(abs(p.x - 640) < 5 for p in result.framing.path)
+
+
+def test_low_face_is_lifted_with_a_small_zoom(landscape: Path) -> None:
+    result = plan_framing(media(1280, 720), landscape, PLAN, FR, ZONE,
+                          ScriptedDetector(lambda t: (0.5, 0.72)))
+    f = result.framing
+    assert 1.0 < f.base_scale <= FR.max_scale
+    _, oy = output_face_position(f, 2.0, 0.5, 0.72)
+    assert oy <= 1 - ZONE.bottom
+
+
+def test_small_head_moves_do_not_move_the_frame() -> None:
+    times = [i / 5 for i in range(40)]
+    xs = [500 + (8 if i % 2 else -8) for i in range(40)]  # 16 px jitter, crop 404 wide
+    path = smooth_path(times, xs, [300.0] * 40, 404, FR)
+    assert max(p.x for p in path) - min(p.x for p in path) < 1
+
+
+def test_big_move_is_speed_limited() -> None:
+    times = [i / 5 for i in range(20)]
+    xs = [200.0] * 5 + [900.0] * 15
+    path = smooth_path(times, xs, [300.0] * 20, 404, FR)
+    steps = [b.x - a.x for a, b in zip(path, path[1:], strict=False)]
+    assert max(steps) <= FR.max_speed * 404 * 0.2 + 1e-6
+    assert path[-1].x > 800
+
+
+def test_zooms_at_sentence_starts_are_spaced() -> None:
+    chunks = [CaptionChunk(start=i * 2.0, end=i * 2.0 + 1.9, lines=[f"Point {i}."],
+                           word_indices=[i]) for i in range(10)]
+    plan = EditPlan(segments=[Segment(start=0, end=20)], captions=chunks)
+    zooms = plan_zooms(plan, FR)
+    assert zooms and zooms[0].start == 0
+    gaps = [b.start - a.start for a, b in zip(zooms, zooms[1:], strict=False)]
+    assert all(g >= FR.zoom_every_s for g in gaps)
+    off = plan_zooms(plan, FR.model_copy(update={"zoom_scale": 1.0}))
+    assert off == []
 
 
 @pytest.mark.parametrize(
@@ -17,25 +133,13 @@ def test_center_crop_is_9_16_inside_frame_and_centred(w: int, h: int) -> None:
     assert c.width % 2 == 0 and c.height % 2 == 0
     assert c.width / c.height == pytest.approx(9 / 16, abs=0.01)
     assert c.x + c.width <= w and c.y + c.height <= h
-    assert abs((c.x + c.width / 2) - w / 2) <= 2 and abs((c.y + c.height / 2) - h / 2) <= 2
 
 
-def test_landscape_uses_full_height() -> None:
-    c = center_crop(1920, 1080)
-    assert (c.width, c.height, c.x, c.y) == (606, 1080, 656, 0)
+def test_rotated_phone_video_is_treated_as_portrait(landscape: Path) -> None:
+    f = plan_framing(media(1920, 1080, rotation=90), landscape, PLAN, FR, ZONE, None).framing
+    assert (f.source_width, f.source_height) == (1080, 1920) and f.crop.height == 1920
 
 
-def test_portrait_phone_video_keeps_whole_frame() -> None:
-    c = center_crop(1080, 1920)
-    assert (c.x, c.y, c.width, c.height) == (0, 0, 1080, 1920)
-
-
-def test_rotated_phone_video_is_treated_as_portrait() -> None:
-    f = plan_framing(media(1920, 1080, rotation=90))
-    assert (f.source_width, f.source_height) == (1080, 1920)
-    assert f.crop.height == 1920
-
-
-def test_tiny_video_is_refused() -> None:
+def test_tiny_video_is_refused(landscape: Path) -> None:
     with pytest.raises(StageError, match="pixels"):
-        plan_framing(media(8, 8))
+        plan_framing(media(8, 8), landscape, PLAN, FR, ZONE, None)

@@ -16,6 +16,7 @@ from reelbox import media
 from reelbox.contracts import (
     CaptionChunk,
     CaptionStyle,
+    CropBox,
     EditPlan,
     Framing,
     Output,
@@ -24,9 +25,11 @@ from reelbox.contracts import (
     StageError,
     Style,
 )
-from reelbox.timeline import output_duration, to_output
+from reelbox.geometry import crop_at
+from reelbox.timeline import output_duration, to_output, to_source
 
 CAPTIONS_FILE = "captions.ass"
+CROP_COMMANDS_FILE = "crop.cmd"
 PREVIEW_FILE = "preview.mp4"
 FONTS_DIR = "fonts"
 # The 1080x1920 canvas captions are laid out on; ffmpeg scales it for previews.
@@ -186,6 +189,37 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     return path
 
 
+def crop_commands(framing: Framing, segments: list[Segment], fps: int) -> tuple[CropBox, str]:
+    """First crop box, and ffmpeg sendcmd lines moving it (output time). The box keeps one
+    size: ffmpeg 6 hangs when a crop's size changes mid-stream."""
+    frames = max(1, round(output_duration(segments) * fps))
+    first = crop_at(framing, to_source(segments, 0.0), with_zooms=False)
+    lines = []
+    last = first
+    for k in range(1, frames):
+        t_out = k / fps
+        box = crop_at(framing, to_source(segments, t_out), with_zooms=False)
+        if (box.x, box.y) != (last.x, last.y):
+            lines.append(f"{t_out:.4f} crop@fr x {box.x}, crop@fr y {box.y};")
+            last = box
+    return first, "\n".join(lines) + ("\n" if lines else "")
+
+
+def zoom_expression(framing: Framing, segments: list[Segment]) -> str | None:
+    """ffmpeg zoompan z= expression of output time (`it`), or None without zooms."""
+    terms = []
+    for z in framing.zooms:
+        a, b = to_output(segments, z.start), to_output(segments, z.end)
+        if b - a <= 0:
+            continue
+        ramp = max(min(z.ramp_s, (b - a) / 2), 1e-3)
+        rise = f"(it-{a:.4f})/{ramp:.4f}"
+        fall = f"({b:.4f}-it)/{ramp:.4f}"
+        # commas inside a filter-graph expression must be escaped as \\,
+        terms.append(f"{z.scale - 1:.4f}*clip(min({rise}\\,{fall})\\,0\\,1)")
+    return "1+" + "+".join(terms) if terms else None
+
+
 def render(
     job_dir: Path,
     source: Path,
@@ -202,6 +236,11 @@ def render(
     fonts = job_dir / FONTS_DIR
     fonts.mkdir(parents=True, exist_ok=True)
     shutil.copy2(font_path(style), fonts / font_path(style).name)
+    first, commands = crop_commands(framing, segments, style.render.fps)
+    commands_file = None
+    if commands:
+        (job_dir / CROP_COMMANDS_FILE).write_text(commands, encoding="utf-8")
+        commands_file = CROP_COMMANDS_FILE
     encode = style.render.preview if preview else style.render.final
     target = job_dir / PREVIEW_FILE if preview else out_path
     media.render_reel(
@@ -209,9 +248,12 @@ def render(
         target=target,
         workdir=job_dir,
         segments=[(s.start, s.end) for s in segments],
-        crop=(framing.crop.x, framing.crop.y, framing.crop.width, framing.crop.height),
+        crop=(first.x, first.y, first.width, first.height),
         captions_file=CAPTIONS_FILE,
         fonts_dir=FONTS_DIR,
+        crop_commands_file=commands_file,
+        zoom_expr=zoom_expression(framing, segments),
+        zoom_anchor_y=framing.face_target_y if framing.path else 0.5,
         encode=encode,
         render=style.render,
         two_pass_loudness=not preview,

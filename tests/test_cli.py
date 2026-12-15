@@ -13,6 +13,7 @@ from reelbox.store import list_jobs, load_job
 def fake_whisper(monkeypatch: pytest.MonkeyPatch) -> FakeTranscriber:
     fake = FakeTranscriber()
     monkeypatch.setattr(cli, "make_transcriber", lambda style: fake)
+    monkeypatch.setattr(cli, "make_face_detector", lambda style: None)
     return fake
 
 

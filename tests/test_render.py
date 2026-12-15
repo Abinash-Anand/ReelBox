@@ -4,8 +4,9 @@ import pytest
 
 from reelbox import media
 from reelbox.config import load_style
-from reelbox.contracts import CaptionChunk, CropBox, EditPlan, Framing, Segment
+from reelbox.contracts import CaptionChunk, CropBox, EditPlan, FacePoint, Framing, Segment, Zoom
 from reelbox.stages.render import (
+    crop_commands,
     layout_captions,
     render,
     safe_box,
@@ -94,3 +95,19 @@ def test_preview_is_small_and_in_the_job_folder(speech_clip: Path, tmp_path: Pat
     assert not out.exists()
     info = media.probe(Path(result.output.path))
     assert (info.width, info.height) == (540, 960) and result.output.kind == "preview"
+
+
+def test_moving_crop_and_zoom_render_at_constant_size(speech_clip: Path, tmp_path: Path) -> None:
+    plan, framing = _plan()
+    framing = framing.model_copy(update={
+        "method": "face", "face_target_y": 0.38,
+        "path": [FacePoint(t=0, x=300, y=360), FacePoint(t=7, x=1000, y=360)],
+        "zooms": [Zoom(start=4.0, end=6.0, scale=1.1, ramp_s=0.3)],
+    })
+    first, commands = crop_commands(framing, snap_segments(plan.segments, 30), 30)
+    assert first.x == 98 and commands.count("crop@fr x") > 10
+    out = tmp_path / "reel.mp4"
+    render(tmp_path / "job", speech_clip, plan, framing, STYLE, out, preview=True)
+    info = media.probe(tmp_path / "job" / "preview.mp4")
+    assert (info.width, info.height) == (540, 960)
+    assert info.duration_s == pytest.approx(5.5, abs=0.15)

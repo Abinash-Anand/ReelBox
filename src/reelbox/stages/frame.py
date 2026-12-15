@@ -1,25 +1,68 @@
-"""Stage 4: choose the 9:16 crop of the source (framing.json).
+"""Stage 4: choose the 9:16 crop over time (framing.json).
 
-M3: a fixed centre crop. M4 replaces it with face-aware framing and zooms.
+Follows the speaker's face smoothly, lifts a low face out of Instagram's bottom UI zone,
+and adds gentle zooms at new sentences. Falls back to a centre crop when no face is found.
 """
 
 from __future__ import annotations
 
-from reelbox.contracts import CropBox, Framing, MediaInfo, StageError
+import statistics
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
+
+import numpy as np
+from numpy.typing import NDArray
+
+from reelbox import media
+from reelbox.contracts import (
+    CaptionChunk,
+    CropBox,
+    EditPlan,
+    FacePoint,
+    Framing,
+    FramingStyle,
+    MediaInfo,
+    SafeZone,
+    StageError,
+    Zoom,
+)
+from reelbox.timeline import to_output
 
 FRAMING_FILE = "framing.json"
 TARGET_W, TARGET_H = 9, 16
+DETECT_WIDTH = 640
+SENTENCE_END = (".", "!", "?", "…")
+
+
+@dataclass(frozen=True)
+class Face:
+    x: float  # centre, in the pixels of the frame given to the detector
+    y: float
+    w: float
+    h: float
+    score: float
+
+
+class FaceDetector(Protocol):
+    def detect(self, frame: NDArray[np.uint8]) -> list[Face]: ...
+
+
+@dataclass
+class FramingResult:
+    framing: Framing
+    warnings: list[str] = field(default_factory=list)
 
 
 def _even(n: float) -> int:
     return max(2, int(n) // 2 * 2)
 
 
-def upright_size(media: MediaInfo) -> tuple[int, int]:
+def upright_size(media_info: MediaInfo) -> tuple[int, int]:
     """Frame size as the viewer sees it; ffmpeg applies phone rotation when decoding."""
-    if media.rotation in (90, 270):
-        return media.height, media.width
-    return media.width, media.height
+    if media_info.rotation in (90, 270):
+        return media_info.height, media_info.width
+    return media_info.width, media_info.height
 
 
 def center_crop(width: int, height: int) -> CropBox:
@@ -34,10 +77,190 @@ def center_crop(width: int, height: int) -> CropBox:
                    y=_even((height - h) / 2) if height > h else 0, width=w, height=h)
 
 
-def plan_framing(media: MediaInfo) -> Framing:
-    width, height = upright_size(media)
+class YuNetDetector:
+    """OpenCV's YuNet face detector (model in config/models/)."""
+
+    def __init__(self, model: Path, min_confidence: float) -> None:
+        import cv2
+
+        self._cv2: Any = cv2
+        self._net: Any = cv2.FaceDetectorYN.create(str(model), "", (320, 320), min_confidence)
+        self._size = (320, 320)
+
+    def detect(self, frame: NDArray[np.uint8]) -> list[Face]:
+        h, w = frame.shape[:2]
+        if (w, h) != self._size:
+            self._net.setInputSize((w, h))
+            self._size = (w, h)
+        _, faces = self._net.detect(frame)
+        if faces is None:
+            return []
+        return [Face(x=float(f[0] + f[2] / 2), y=float(f[1] + f[3] / 2), w=float(f[2]),
+                     h=float(f[3]), score=float(f[14])) for f in faces]
+
+
+def _pick(faces: list[Face], previous: tuple[float, float] | None) -> Face:
+    """The main speaker: the biggest confident face, or the one nearest the last one."""
+    if previous is None or len(faces) == 1:
+        return max(faces, key=lambda f: f.w * f.h * f.score)
+    px, py = previous
+    return min(faces, key=lambda f: (f.x - px) ** 2 + (f.y - py) ** 2)
+
+
+def _fill_gaps(values: list[float | None]) -> list[float]:
+    known = [i for i, v in enumerate(values) if v is not None]
+    out: list[float] = []
+    for i, v in enumerate(values):
+        if v is not None:
+            out.append(v)
+            continue
+        before = [k for k in known if k < i]
+        after = [k for k in known if k > i]
+        if before and after:
+            a, b = before[-1], after[0]
+            va, vb = values[a], values[b]
+            assert va is not None and vb is not None
+            out.append(va + (vb - va) * (i - a) / (b - a))
+        else:
+            ref = values[before[-1]] if before else values[after[0]]
+            assert ref is not None
+            out.append(ref)
+    return out
+
+
+def _median(values: list[float], window: int = 5) -> list[float]:
+    half = window // 2
+    return [statistics.median(values[max(0, i - half): i + half + 1]) for i in range(len(values))]
+
+
+def smooth_path(
+    times: list[float], xs: list[float], ys: list[float], crop_w: float, style: FramingStyle
+) -> list[FacePoint]:
+    """Hold still inside a dead zone; otherwise move toward the face at a capped speed."""
+    xs, ys = _median(xs), _median(ys)
+    dead = style.dead_zone * crop_w
+    points = [FacePoint(t=times[0], x=xs[0], y=ys[0])]
+    cx, cy = xs[0], ys[0]
+    moving = False
+    for i in range(1, len(times)):
+        dt = times[i] - times[i - 1]
+        dx, dy = xs[i] - cx, ys[i] - cy
+        dist = (dx * dx + dy * dy) ** 0.5
+        if dist > dead:
+            moving = True
+        if moving:
+            step = min(dist, style.max_speed * crop_w * dt)
+            if dist > 0:
+                cx, cy = cx + dx / dist * step, cy + dy / dist * step
+            if dist - step < dead / 4:
+                moving = False
+        points.append(FacePoint(t=times[i], x=cx, y=cy))
+    return points
+
+
+def lift_scale(
+    path: list[FacePoint], crop: CropBox, height: int, style: FramingStyle, zone: SafeZone
+) -> float:
+    """Smallest zoom that lifts most face positions above the bottom UI zone."""
+    limit = 1 - zone.bottom - 0.05
+    needed = []
+    for p in path:
+        free = height - p.y  # space below the face
+        if free <= 0:
+            needed.append(style.max_scale)
+            continue
+        # with zoom s the box is crop.height/s tall and can sit as low as the frame bottom
+        needed.append(crop.height * (1 - limit) / free)
+    needed.sort()
+    s = needed[int(0.9 * (len(needed) - 1))] if needed else 1.0
+    return min(max(1.0, s), style.max_scale)
+
+
+def _sentence_starts(chunks: list[CaptionChunk]) -> list[int]:
+    starts = [0] if chunks else []
+    for g in range(1, len(chunks)):
+        if chunks[g - 1].lines[-1].rstrip("\"'”“»)]").endswith(SENTENCE_END):
+            starts.append(g)
+    return starts
+
+
+def plan_zooms(plan: EditPlan, style: FramingStyle) -> list[Zoom]:
+    """A gentle punch-in at new sentences, at most one per zoom_every_s output seconds."""
+    if style.zoom_scale <= 1.0 or not plan.captions:
+        return []
+    zooms: list[Zoom] = []
+    last_out = -style.zoom_every_s
+    chunks = plan.captions
+    for g in _sentence_starts(chunks):
+        start = chunks[g].start
+        start_out = to_output(plan.segments, start)
+        if start_out - last_out < style.zoom_every_s:
+            continue
+        end = chunks[g].end
+        for c in chunks[g:]:
+            end = c.end
+            if to_output(plan.segments, end) - start_out >= style.zoom_hold_s or (
+                c.lines[-1].endswith(SENTENCE_END)
+            ):
+                break
+        zooms.append(Zoom(start=start, end=end, scale=style.zoom_scale, ramp_s=style.zoom_ramp_s))
+        last_out = start_out
+    return zooms
+
+
+def detect_path(
+    source: Path, width: int, height: int, style: FramingStyle, detector: FaceDetector
+) -> tuple[list[float], list[float | None], list[float | None]]:
+    dw = min(DETECT_WIDTH, width) // 2 * 2
+    dh = max(2, round(dw * height / width / 2) * 2)
+    sx, sy = width / dw, height / dh
+    times: list[float] = []
+    xs: list[float | None] = []
+    ys: list[float | None] = []
+    previous: tuple[float, float] | None = None
+    for t, frame in media.sample_frames(source, style.sample_fps, dw, dh):
+        faces = [f for f in detector.detect(frame) if f.score >= style.min_confidence]
+        times.append(t)
+        if faces:
+            face = _pick(faces, previous)
+            previous = (face.x, face.y)
+            xs.append(face.x * sx)
+            ys.append(face.y * sy)
+        else:
+            xs.append(None)
+            ys.append(None)
+    return times, xs, ys
+
+
+def plan_framing(
+    media_info: MediaInfo,
+    source: Path,
+    plan: EditPlan,
+    style: FramingStyle,
+    zone: SafeZone,
+    detector: FaceDetector | None,
+) -> FramingResult:
+    width, height = upright_size(media_info)
     if width < 16 or height < 16:
         raise StageError(f"The video is only {width}x{height} pixels.", "Use a real recording.")
-    return Framing(
-        source_width=width, source_height=height, crop=center_crop(width, height), method="center"
-    )
+    crop = center_crop(width, height)
+    zooms = plan_zooms(plan, style)
+    framing = Framing(source_width=width, source_height=height, crop=crop, zooms=zooms)
+    if detector is None:
+        return FramingResult(framing)
+    times, xs, ys = detect_path(source, width, height, style, detector)
+    found = sum(x is not None for x in xs)
+    if not times or found / len(times) < style.min_face_ratio:
+        share = 0 if not times else round(100 * found / len(times))
+        return FramingResult(
+            framing,
+            [f"A face was found in only {share}% of the video, so it uses a centre crop."],
+        )
+    path = smooth_path(times, _fill_gaps(xs), _fill_gaps(ys), crop.width, style)
+    framing = framing.model_copy(update={
+        "method": "face",
+        "path": path,
+        "face_target_y": style.face_target_y,
+        "base_scale": lift_scale(path, crop, height, style, zone),
+    })
+    return FramingResult(framing)

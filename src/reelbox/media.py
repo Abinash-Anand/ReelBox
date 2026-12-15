@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import wave
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -232,6 +233,9 @@ def render_reel(
     crop: tuple[int, int, int, int],
     captions_file: str,
     fonts_dir: str,
+    crop_commands_file: str | None = None,
+    zoom_expr: str | None = None,
+    zoom_anchor_y: float = 0.5,
     encode: EncodeStyle,
     render: RenderStyle,
     two_pass_loudness: bool,
@@ -259,7 +263,14 @@ def render_reel(
         )
     graph = ";\n".join([
         f"[0:v]fps={fps},select='{select}',setpts=N/({fps}*TB),"
-        f"crop={w}:{h}:{x}:{y},scale={encode.width}:{encode.height}:flags={encode.scale_flags},setsar=1,"
+        + (f"sendcmd=f={crop_commands_file}," if crop_commands_file else "")
+        + f"crop@fr=w={w}:h={h}:x={x}:y={y},"
+        + (
+            f"zoompan=z='{zoom_expr}':x='(iw-iw/zoom)/2':y='{zoom_anchor_y:.4f}*(ih-ih/zoom)'"
+            f":d=1:s={w}x{h}:fps={fps},"
+            if zoom_expr else ""
+        )
+        + f"scale={encode.width}:{encode.height}:flags={encode.scale_flags},setsar=1,"
         f"ass=filename={captions_file}:fontsdir={fonts_dir},format=yuv420p[vout]",
         _audio_chain(segments, render.fade_ms / 1000),
         f"[ac]{norm},aresample=48000[aout]",
@@ -280,3 +291,29 @@ def render_reel(
     )
     os.replace(partial, target)
     return target
+
+
+def sample_frames(
+    source: Path, fps: float, width: int, height: int
+) -> Iterator[tuple[float, NDArray[np.uint8]]]:
+    """Yield (source seconds, BGR frame of width x height) at `fps`, rotation applied."""
+    cmd = [
+        _require("ffmpeg"), "-hide_banner", "-loglevel", "error", "-i", str(source),
+        "-vf", f"fps={fps},scale={width}:{height}", "-an",
+        "-f", "rawvideo", "-pix_fmt", "bgr24", "-",
+    ]
+    size = width * height * 3
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        assert proc.stdout is not None
+        index = 0
+        while True:
+            buf = proc.stdout.read(size)
+            if len(buf) < size:
+                break
+            frame = np.frombuffer(buf, dtype=np.uint8).reshape(height, width, 3)
+            yield index / fps, frame
+            index += 1
+        proc.stdout.close()
+        stderr = proc.stderr.read().decode(errors="replace") if proc.stderr else ""
+        if proc.wait() != 0 and index == 0:
+            raise StageError(f"Couldn't read frames from {source.name}: {stderr.strip()[-200:]}")

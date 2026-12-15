@@ -48,7 +48,7 @@ framing:
   min_face_ratio: 0.3     # fewer frames with a face than this: plain centre crop
   face_target_y: 0.38     # face centre at 38% from the top, clear of the captions
   dead_zone: 0.05         # small head moves don't move the frame
-  max_speed: 0.35         # frame follows at most 35% of its width per second
+  max_speed: 0.8          # frame follows at most 80% of its width per second
   max_scale: 1.3          # zoom used at most to lift a low face out of the UI zone
   zoom_scale: 1.08        # gentle punch-in at a new sentence; 1.0 = no zooms
   zoom_every_s: 6

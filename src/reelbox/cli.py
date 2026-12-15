@@ -45,6 +45,12 @@ def make_transcriber(style: Style) -> transcribe.Transcriber:
     return transcribe.FasterWhisperBackend(style.transcription)
 
 
+def make_face_detector(style: Style) -> frame.FaceDetector | None:
+    """Tests replace this; None means a plain centre crop."""
+    model = Path(style.base_dir) / style.framing.face_model
+    return frame.YuNetDetector(model, style.framing.min_confidence)
+
+
 # A stage does its work and returns warnings to show the user.
 StageFn = Callable[[Job, StageContext], list[str]]
 
@@ -79,8 +85,14 @@ def _stage_plan(job: Job, ctx: StageContext) -> list[str]:
 def _stage_frame(job: Job, ctx: StageContext) -> list[str]:
     if job.media is None:
         job.media = ingest.check_input(job)
-    save_artifact(ctx.folder(job), frame.FRAMING_FILE, frame.plan_framing(job.media))
-    return []
+    folder = ctx.folder(job)
+    edit = _load(folder, plan.PLAN_FILE, EditPlan, "plan")
+    result = frame.plan_framing(
+        job.media, Path(job.source_path), edit, ctx.style.framing, ctx.style.safe_zone,
+        make_face_detector(ctx.style),
+    )
+    save_artifact(folder, frame.FRAMING_FILE, result.framing)
+    return result.warnings
 
 
 def output_path(job: Job, ctx: StageContext) -> Path:

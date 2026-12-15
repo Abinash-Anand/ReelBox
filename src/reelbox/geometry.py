@@ -36,8 +36,10 @@ def face_at(path: list[FacePoint], t: float) -> tuple[float, float]:
     return a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k
 
 
-def crop_at(framing: Framing, t: float) -> CropBox:
-    scale = framing.base_scale * zoom_at(framing.zooms, t)
+def crop_at(framing: Framing, t: float, with_zooms: bool = True) -> CropBox:
+    """Crop box at source time t. Render uses with_zooms=False (constant size; zooms are
+    applied afterwards around the face's target point, which keeps the face still)."""
+    scale = framing.base_scale * (zoom_at(framing.zooms, t) if with_zooms else 1.0)
     base = framing.crop
     w = min(_even(base.width / scale), framing.source_width)
     h = min(_even(base.height / scale), framing.source_height)
