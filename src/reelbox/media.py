@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import shutil
 import subprocess
 import wave
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
 
-from reelbox.contracts import MediaInfo, StageError
+from reelbox.contracts import EncodeStyle, MediaInfo, RenderStyle, StageError
 
 FFPROBE_TIMEOUT_S = 60
 
@@ -121,3 +124,159 @@ def load_pcm16(path: Path) -> tuple[NDArray[np.float32], int]:
         frames = wav.readframes(wav.getnframes())
     samples = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
     return samples, rate
+
+
+FFMPEG_RENDER_TIMEOUT_S = 3 * 3600
+
+
+@dataclass(frozen=True)
+class LoudnessStats:
+    integrated: float
+    true_peak: float
+    lra: float
+    threshold: float
+    offset: float
+
+
+def _ffmpeg_major() -> int:
+    out = subprocess.run(
+        [_require("ffmpeg"), "-hide_banner", "-version"],
+        capture_output=True, text=True, check=False,
+    ).stdout
+    match = re.search(r"ffmpeg version n?(\d+)", out)
+    return int(match.group(1)) if match else 6
+
+
+def _graph_args(script: Path) -> list[str]:
+    """Pass a filter graph from a file (no command-line length limit)."""
+    return ["-/filter_complex", str(script)] if _ffmpeg_major() >= 7 else [
+        "-filter_complex_script", str(script)
+    ]
+
+
+def _run_ffmpeg(cmd: list[str], what: str, cwd: Path | None = None) -> str:
+    try:
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=FFMPEG_RENDER_TIMEOUT_S,
+            check=False, cwd=cwd,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise StageError(f"{what} took longer than 3 hours and was stopped.") from exc
+    if result.returncode != 0:
+        tail = " | ".join(result.stderr.strip().splitlines()[-3:]) or "no details"
+        raise StageError(f"{what} failed: {tail}", "See the job folder; retry with rerun.")
+    return result.stderr
+
+
+def _parse_loudnorm(stderr: str) -> LoudnessStats:
+    blocks = re.findall(r"\{[^{}]*\"input_i\"[^{}]*\}", stderr)
+    if not blocks:
+        raise StageError("Couldn't measure loudness.", "The audio may be silent or damaged.")
+    data = json.loads(blocks[-1])
+
+    def num(key: str) -> float:
+        value = float(data[key])
+        return value if value == value and abs(value) != float("inf") else -70.0
+
+    return LoudnessStats(
+        integrated=num("input_i"), true_peak=num("input_tp"), lra=max(num("input_lra"), 0.0),
+        threshold=num("input_thresh"), offset=num("target_offset"),
+    )
+
+
+def _audio_chain(segments: list[tuple[float, float]], fade_s: float) -> str:
+    """Cut the audio into segments with tiny fades and join them: label [ac]."""
+    n = len(segments)
+    if n > 1:
+        parts = [f"[0:a]asplit={n}" + "".join(f"[as{i}]" for i in range(n))]
+    else:
+        parts = ["[0:a]anull[as0]"]
+    for i, (start, end) in enumerate(segments):
+        fade = min(fade_s, (end - start) / 4)
+        out_start = max(end - start - fade, 0)
+        parts.append(
+            f"[as{i}]atrim=start={start:.6f}:end={end:.6f},asetpts=PTS-STARTPTS,"
+            f"aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            f"afade=t=in:st=0:d={fade:.4f},afade=t=out:st={out_start:.6f}:d={fade:.4f}[a{i}]"
+        )
+    parts.append("".join(f"[a{i}]" for i in range(n)) + f"concat=n={n}:v=0:a=1[ac]")
+    return ";\n".join(parts)
+
+
+def measure_loudness(
+    source: Path, workdir: Path, segments: list[tuple[float, float]] | None = None,
+    target_i: float = -14.0, target_tp: float = -1.0, target_lra: float = 11.0,
+) -> LoudnessStats:
+    """Loudness of the cut audio (or the whole file when segments is None)."""
+    if segments:
+        chain = _audio_chain(segments, 0.0) + ";\n[ac]"
+    else:
+        chain = "[0:a]"
+    graph = chain + f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}:print_format=json[out]"
+    script = workdir / "loudness.filter"
+    script.write_text(graph, encoding="utf-8")
+    stderr = _run_ffmpeg(
+        [_require("ffmpeg"), "-hide_banner", "-nostats", "-i", str(source), *_graph_args(script),
+         "-map", "[out]", "-f", "null", "-"],
+        "Measuring loudness",
+    )
+    return _parse_loudnorm(stderr)
+
+
+def render_reel(
+    *,
+    source: Path,
+    target: Path,
+    workdir: Path,
+    segments: list[tuple[float, float]],
+    crop: tuple[int, int, int, int],
+    captions_file: str,
+    fonts_dir: str,
+    encode: EncodeStyle,
+    render: RenderStyle,
+    two_pass_loudness: bool,
+) -> Path:
+    """Cut, crop, scale, caption and loudness-level `source` into a vertical H.264/AAC file.
+
+    Runs ffmpeg in `workdir`, so `captions_file` and `fonts_dir` are relative to it.
+    """
+    fps = render.fps
+    half = 0.5 / fps
+    select = "+".join(f"between(t,{s - half:.6f},{e - half:.6f})" for s, e in segments)
+    x, y, w, h = crop
+    norm = (
+        f"loudnorm=I={render.loudness_lufs}:TP={render.true_peak_db}:LRA={render.loudness_range}"
+    )
+    if two_pass_loudness:
+        stats = measure_loudness(
+            source, workdir, segments, render.loudness_lufs, render.true_peak_db,
+            render.loudness_range,
+        )
+        norm += (
+            f":measured_I={stats.integrated}:measured_TP={stats.true_peak}"
+            f":measured_LRA={stats.lra}:measured_thresh={stats.threshold}"
+            f":offset={stats.offset}:linear=true"
+        )
+    graph = ";\n".join([
+        f"[0:v]fps={fps},select='{select}',setpts=N/({fps}*TB),"
+        f"crop={w}:{h}:{x}:{y},scale={encode.width}:{encode.height}:flags=lanczos,setsar=1,"
+        f"ass=filename={captions_file}:fontsdir={fonts_dir},format=yuv420p[vout]",
+        _audio_chain(segments, render.fade_ms / 1000),
+        f"[ac]{norm},aresample=48000[aout]",
+    ])
+    script = workdir / "render.filter"
+    script.write_text(graph, encoding="utf-8")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    partial = target.with_name(target.stem + ".partial" + target.suffix)
+    _run_ffmpeg(
+        [_require("ffmpeg"), "-hide_banner", "-nostats", "-y", "-i", str(source.resolve()),
+         *_graph_args(script.resolve()), "-map", "[vout]", "-map", "[aout]",
+         "-c:v", "libx264", "-preset", encode.preset, "-crf", str(encode.crf),
+         "-profile:v", "high", "-r", str(fps),
+         "-c:a", "aac", "-b:a", render.audio_bitrate, "-ar", "48000",
+         "-movflags", "+faststart", "-shortest", str(partial.resolve())],
+        "Rendering the video",
+        cwd=workdir,
+    )
+    os.replace(partial, target)
+    return target

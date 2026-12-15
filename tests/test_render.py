@@ -1,0 +1,96 @@
+from pathlib import Path
+
+import pytest
+
+from reelbox import media
+from reelbox.config import load_style
+from reelbox.contracts import CaptionChunk, CropBox, EditPlan, Framing, Segment
+from reelbox.stages.render import (
+    layout_captions,
+    render,
+    safe_box,
+    snap_segments,
+    write_ass,
+)
+
+STYLE = load_style(Path("config/style.yaml"))
+
+
+def chunk(start: float, end: float, *lines: str) -> CaptionChunk:
+    return CaptionChunk(start=start, end=end, lines=list(lines), word_indices=[0])
+
+
+def test_every_caption_box_is_inside_the_safe_zone() -> None:
+    zone = safe_box(STYLE.safe_zone)
+    chunks = [
+        chunk(0, 1, "Most people spend", "hours editing"),
+        chunk(1, 2, "Geschwindigkeitsbegrenzung"),  # one very long German word
+        chunk(2, 3, "Hi"),
+    ]
+    layouts, warnings = layout_captions(chunks, [Segment(start=0, end=3)], STYLE)
+    assert warnings == []
+    for lay in layouts:
+        b = lay.box
+        assert zone.left <= b.left and b.right <= zone.right, lay
+        assert zone.top <= b.top and b.bottom <= zone.bottom + 1e-6, lay
+    assert layouts[0].font_size == STYLE.captions.font_size
+    assert layouts[1].font_size < STYLE.captions.font_size  # long word was shrunk
+
+
+def test_caption_times_follow_the_cuts() -> None:
+    segments = [Segment(start=0, end=1), Segment(start=3, end=4)]
+    layouts, _ = layout_captions([chunk(3.2, 3.8, "later")], segments, STYLE)
+    assert layouts[0].start == pytest.approx(1.2) and layouts[0].end == pytest.approx(1.8)
+
+
+def test_ass_file_has_one_dialogue_per_caption(tmp_path: Path) -> None:
+    layouts, _ = layout_captions(
+        [chunk(0, 1.5, "Hello {there}", "line two"), chunk(1.5, 2.5, "bye")],
+        [Segment(start=0, end=3)], STYLE,
+    )
+    text = write_ass(layouts, STYLE, tmp_path / "c.ass").read_text()
+    dialogues = [line for line in text.splitlines() if line.startswith("Dialogue:")]
+    assert len(dialogues) == 2
+    assert "0:00:00.00,0:00:01.50" in dialogues[0] and r"Hello (there)\Nline two" in dialogues[0]
+    assert "PlayResX: 1080" in text and "Montserrat" in text
+
+
+def test_snap_segments_lands_on_frames() -> None:
+    [s] = snap_segments([Segment(start=0.51, end=1.234)], 30)
+    assert s.start * 30 == pytest.approx(round(s.start * 30))
+    assert s.end * 30 == pytest.approx(round(s.end * 30))
+
+
+def _plan() -> tuple[EditPlan, Framing]:
+    plan = EditPlan(
+        segments=[Segment(start=0.0, end=2.5), Segment(start=4.0, end=7.0)],
+        captions=[chunk(0.2, 2.4, "Here is", "the thing."), chunk(4.0, 6.9, "Most people")],
+    )
+    framing = Framing(
+        source_width=1280, source_height=720, crop=CropBox(x=438, y=0, width=404, height=720)
+    )
+    return plan, framing
+
+
+def test_final_render_is_vertical_level_and_cut(speech_clip: Path, tmp_path: Path) -> None:
+    plan, framing = _plan()
+    out = tmp_path / "out" / "reel.mp4"
+    result = render(tmp_path / "job", speech_clip, plan, framing, STYLE, out, preview=False)
+    info = media.probe(out)
+    assert (info.width, info.height) == (1080, 1920)
+    assert info.video_codec == "h264" and info.audio_codec == "aac"
+    assert info.duration_s == pytest.approx(5.5, abs=0.15)
+    assert result.output.kind == "final" and result.warnings == []
+    level = media.measure_loudness(out, tmp_path)
+    assert level.integrated == pytest.approx(STYLE.render.loudness_lufs, abs=1.0)
+    assert level.true_peak <= STYLE.render.true_peak_db + 0.5
+    assert not list((tmp_path / "out").glob("*.partial*"))
+
+
+def test_preview_is_small_and_in_the_job_folder(speech_clip: Path, tmp_path: Path) -> None:
+    plan, framing = _plan()
+    out = tmp_path / "out" / "reel.mp4"
+    result = render(tmp_path / "job", speech_clip, plan, framing, STYLE, out, preview=True)
+    assert not out.exists()
+    info = media.probe(Path(result.output.path))
+    assert (info.width, info.height) == (540, 960) and result.output.kind == "preview"

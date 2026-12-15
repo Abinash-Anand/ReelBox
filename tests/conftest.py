@@ -61,3 +61,31 @@ class FakeTranscriber:
     def transcribe(self, samples: NDArray[np.float32], sample_rate: int) -> BackendOutput:
         self.seen_rate = sample_rate
         return BackendOutput(self.language, 0.97, self.words)
+
+
+@pytest.fixture(scope="session")
+def speech_clip(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """~9 s of English speech (espeak-ng, or a tone if it isn't installed) over 1280x720 video."""
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg not installed")
+    root = tmp_path_factory.mktemp("speech")
+    wav = root / "speech.wav"
+    if shutil.which("espeak-ng"):
+        subprocess.run(
+            ["espeak-ng", "-v", "en", "-s", "150", "-a", "60", "-w", str(wav),
+             "Here is the thing. Most people edit for hours. You do not have to. "
+             "Record, hand it over, and get a clean vertical video back."],
+            check=True,
+        )
+    else:
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
+                        "sine=duration=9", str(wav)], check=True)
+    out = root / "speech.mp4"
+    subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+         "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30", "-i", str(wav),
+         "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+         "-c:a", "aac", "-shortest", str(out)],
+        check=True,
+    )
+    return out
