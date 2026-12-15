@@ -6,7 +6,10 @@
       "Read(venv/**)",
       "Read(__pycache__/**)",
       "Read(.pytest_cache/**)",
-      "Read(.next/**)"
+      "Read(.next/**)",
+      "Read(/jobs/**)",
+      "Read(/out/**)",
+      "Read(/inbox/**)"
     ]
   },
   "hooks": {
