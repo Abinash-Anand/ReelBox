@@ -264,14 +264,37 @@ def _ass_text(text: str) -> str:
     return text.replace("\\", "/").replace("{", "(").replace("}", ")")
 
 
-def _accented(lines: list[str], accent: Accent, color: str, base: str) -> str:
-    out = []
+def _words_text(lines: list[str], lit: int | None, accent: Accent | None,
+                hl: str, accent_color: str, base: str) -> str:
+    """Caption text with word `lit` (counted across lines) in the highlight colour and the
+    accent word in the accent colour."""
+    out, n = [], 0
     for li, line in enumerate(lines):
-        words = [_ass_text(w) for w in line.split(" ")]
-        if li == accent.line and accent.word < len(words):
-            words[accent.word] = f"{{\\1c{color}&}}{words[accent.word]}{{\\1c{base}&}}"
+        words = []
+        for wi, word in enumerate(line.split(" ")):
+            text = _ass_text(word)
+            if n == lit:
+                text = f"{{\\1c{hl}&}}{text}{{\\1c{base}&}}"
+            elif accent is not None and li == accent.line and wi == accent.word:
+                text = f"{{\\1c{accent_color}&}}{text}{{\\1c{base}&}}"
+            words.append(text)
+            n += 1
         out.append(" ".join(words))
     return r"\N".join(out)
+
+
+def caption_word_times(
+    chunks: list[CaptionChunk], layouts: list[CaptionLayout], segments: list[Segment],
+    shift: list[float] | None,
+) -> dict[int, list[float]]:
+    """Output seconds of each caption's words, for the word highlight."""
+    out: dict[int, list[float]] = {}
+    for lay in layouts:
+        starts = chunks[lay.chunk].word_starts
+        if starts:
+            out[lay.chunk] = [to_output(segments, t, not_before=lay.start - 0.05, overlaps=shift)
+                              for t in starts]
+    return out
 
 
 def write_ass(
@@ -282,7 +305,10 @@ def write_ass(
     title: TitleLayout | None = None,
     emphasis: set[int] | frozenset[int] = frozenset(),
     accents: list[Accent] | None = None,
+    word_times: dict[int, list[float]] | None = None,
 ) -> Path:
+    """The captions (one event per spoken word when `word_times`, output seconds per caption
+    word, is given and highlighting is on), callouts and the title card as an ASS file."""
     cap, gfx = style.captions, style.graphics
     zone = safe_box(style.safe_zone)
     margin_v = round(CANVAS_H - zone.bottom + cap.outline_px + cap.shadow_px)
@@ -308,23 +334,34 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     y = round(zone.bottom - cap.outline_px - cap.shadow_px)
     events = []
     accent_color, base_color = _ass_color(gfx.accent_color), _ass_color(cap.color)
+    hl_color = _ass_color(cap.highlight_color)
     by_chunk = {a.chunk: a for a in accents or []}
     for lay in layouts:
         if lay.end - lay.start <= 0:
             continue
         span = f"{_ass_time(lay.start)},{_ass_time(lay.end)}"
         accent = by_chunk.get(lay.chunk)
+        pop_tags = ""
         if accent is not None:
-            text = _accented(lay.lines, accent, accent_color, base_color)
             pop, ms = round(lay.pop * 100), gfx.accent_pop_ms
-            text = (f"{{\\t(0,{ms},\\fscx{pop}\\fscy{pop})"
-                    f"\\t({ms},{2 * ms},\\fscx100\\fscy100)}}" + text)
-        else:
-            text = r"\N".join(_ass_text(line) for line in lay.lines)
-        events.append(
-            f"Dialogue: 0,{span},Caption,,0,0,0,,"
-            f"{{\\an2\\pos({x},{y})\\fs{lay.font_size}}}{text}"
-        )
+            pop_tags = (f"\\t(0,{ms},\\fscx{pop}\\fscy{pop})"
+                        f"\\t({ms},{2 * ms},\\fscx100\\fscy100)")
+        times = (word_times or {}).get(lay.chunk, []) if cap.highlight else []
+        # One event per word while it is spoken (the first from the caption's start);
+        # a word starting at or after the caption's end is never lit.
+        starts = [lay.start] + [max(t, lay.start) for t in times[1:]]
+        pieces = [(k, a, b) for k, (a, b) in enumerate(zip(starts, [*starts[1:], lay.end],
+                                                            strict=True)) if b > a]
+        if not times or not pieces:
+            pieces = [(-1, lay.start, lay.end)]
+        for k, a, b in pieces:
+            lit = k if k >= 0 else None
+            text = _words_text(lay.lines, lit, accent, hl_color, accent_color, base_color)
+            tags = pop_tags if a == lay.start else ""
+            events.append(
+                f"Dialogue: 0,{_ass_time(a)},{_ass_time(b)},Caption,,0,0,0,,"
+                f"{{\\an2\\pos({x},{y})\\fs{lay.font_size}{tags}}}{text}"
+            )
         if gfx.callouts and lay.chunk in emphasis:
             bar = callout_box(lay, gfx)
             w, h = gfx.callout_width_px, gfx.callout_height_px
@@ -559,7 +596,8 @@ def render(
     )
     title_card = layout_title(title, style) if title else None
     write_ass(layouts, style, job_dir / CAPTIONS_FILE, title=title_card,
-              emphasis=set(plan.emphasis), accents=accents)
+              emphasis=set(plan.emphasis), accents=accents,
+              word_times=caption_word_times(plan.captions, layouts, segments, shift))
     fonts = job_dir / FONTS_DIR
     fonts.mkdir(parents=True, exist_ok=True)
     shutil.copy2(font_path(style), fonts / font_path(style).name)

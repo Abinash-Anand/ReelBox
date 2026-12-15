@@ -446,3 +446,43 @@ def test_accents_and_callouts_are_written_to_the_captions(tmp_path: Path) -> Non
     assert "hours {\\1c&H0000D4FF&}editing{\\1c&H00FFFFFF&}" in text
     assert text.count("\\t(") == 2 and "\\fscx110" not in text
     assert text.count("\\p1") == 1  # one callout, on the question
+
+
+def test_spoken_word_is_highlighted_one_event_per_word(tmp_path: Path) -> None:
+    from reelbox.stages.render import caption_word_times
+
+    style = load_style(mood="crisp")
+    assert style.captions.highlight
+    c = chunk(0.0, 1.5, "Big news", "today").model_copy(update={"word_starts": [0.1, 0.5, 1.0]})
+    segments = [Segment(start=0, end=2)]
+    layouts, _ = layout_captions([c], segments, style)
+    times = caption_word_times([c], layouts, segments, None)
+    assert times == {0: pytest.approx([0.1, 0.5, 1.0])}
+    text = write_ass(layouts, style, tmp_path / "c.ass", word_times=times).read_text()
+    events = [line for line in text.splitlines() if line.startswith("Dialogue: 0,")]
+    lit = "{\\1c&H0000D4FF&}"
+    assert len(events) == 3
+    assert events[0].startswith("Dialogue: 0,0:00:00.00,0:00:00.50,")
+    assert f"{lit}Big" in events[0] and f"{lit}news" in events[1] and f"{lit}today" in events[2]
+    assert events[2].split(",")[2] == "0:00:01.50"
+    plain = style.model_copy(deep=True)
+    plain.captions.highlight = False
+    text = write_ass(layouts, plain, tmp_path / "p.ass", word_times=times).read_text()
+    assert text.count("Dialogue: 0,") == 1 and lit not in text
+
+
+def test_word_times_only_when_text_and_words_match() -> None:
+    from reelbox.contracts import EditPlan, Transcript, Word
+    from reelbox.stages.plan import with_word_times
+
+    words = [Word(text=t, start=s, end=s + 0.2, probability=0.9)
+             for t, s in [("um", 0.0), ("Big", 0.3), ("news", 0.6)]]
+    t = Transcript(language="en", language_probability=1, duration_s=2, backend="x", model="x",
+                   words=words)
+    plan = EditPlan(segments=[Segment(start=0, end=1)], captions=[
+        chunk(0.3, 0.8, "Big news").model_copy(update={"word_indices": [1, 2]}),
+        chunk(0.3, 0.8, "Big news").model_copy(update={"word_indices": [2]}),
+    ])
+    out = with_word_times(plan, t)
+    assert out.captions[0].word_starts == [0.3, 0.6]
+    assert out.captions[1].word_starts == []

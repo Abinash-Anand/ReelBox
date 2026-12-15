@@ -163,12 +163,66 @@ class LLMClient:
             raise LLMError("The model API's answer had no text in it.")
         return extract_json(content)
 
+    def transcribe_text(self, audio: bytes, model: str) -> str:
+        """Speech to text with the API's audio endpoint (WAV in, plain text out)."""
+        boundary = "reelbox" + hashlib.sha256(audio).hexdigest()[:16]
+        body = b"".join([
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n"
+            f"{model}\r\n".encode(),
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
+            f"filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n".encode(),
+            audio, f"\r\n--{boundary}--\r\n".encode(),
+        ])
+        url = self.style.base_url.rstrip("/") + "/audio/transcriptions"
+        headers = {"Authorization": f"Bearer {self._api_key}",
+                   "Content-Type": f"multipart/form-data; boundary={boundary}"}
+        try:
+            raw = self._transport(url, body, headers, self.style.timeout_s)
+            text = json.loads(raw).get("text")
+        except urllib.error.HTTPError as error:
+            raise LLMError(f"The transcription API refused the request (HTTP {error.code}).") \
+                from None
+        except (urllib.error.URLError, TimeoutError, ConnectionError, ValueError,
+                AttributeError) as error:
+            raise LLMError(f"The transcription API did not answer ({type(error).__name__}).") \
+                from None
+        if not isinstance(text, str):
+            raise LLMError("The transcription API's answer had no text in it.")
+        return text
+
 
 class Asker(Protocol):
     """What `ask_cached` needs: LLMClient, or a fake in tests."""
 
     def chat_json(self, system: str, user: str, model: str | None = None,
                   attachments: Sequence[Attachment] = ()) -> dict[str, Any]: ...
+
+
+def _digest(*parts: bytes) -> str:
+    h = hashlib.sha256()
+    for part in parts:
+        h.update(hashlib.sha256(part).digest())
+    return h.hexdigest()
+
+
+def _cached(
+    folder: Path, name: str, key: str, model: str, refresh: bool,
+    ask: Callable[[], dict[str, Any]] | None,
+) -> dict[str, Any] | None:
+    rel = f"{ANSWERS_DIR}/{name}.json"
+    if not refresh and (folder / rel).is_file():
+        try:
+            saved = load_artifact(folder, rel, CachedAnswer)
+        except (ValueError, OSError):
+            saved = None
+        if saved is not None and saved.prompt_sha256 == key:
+            return saved.answer
+    if ask is None:
+        return None
+    answer = ask()
+    (folder / ANSWERS_DIR).mkdir(parents=True, exist_ok=True)
+    save_artifact(folder, rel, CachedAnswer(prompt_sha256=key, model=model, answer=answer))
+    return answer
 
 
 def ask_cached(
@@ -178,23 +232,27 @@ def ask_cached(
     """The model's JSON answer, from `<folder>/llm/<name>.json` while the model, prompt and
     media are unchanged, else asked now and saved. None when there is no client and no
     saved answer. Raises LLMError when asking fails."""
-    digest = hashlib.sha256()
-    for part in (model, system, user):
-        digest.update(part.encode() + b"\0")
-    for a in attachments:
-        digest.update(a.kind.encode() + hashlib.sha256(a.data).digest())
-    key = digest.hexdigest()
-    rel = f"{ANSWERS_DIR}/{name}.json"
-    if not refresh and (folder / rel).is_file():
-        try:
-            saved = load_artifact(folder, rel, CachedAnswer)
-        except (ValueError, OSError):
-            saved = None
-        if saved is not None and saved.prompt_sha256 == key:
-            return saved.answer
-    if client is None:
-        return None
-    answer = client.chat_json(system, user, model, attachments)
-    (folder / ANSWERS_DIR).mkdir(parents=True, exist_ok=True)
-    save_artifact(folder, rel, CachedAnswer(prompt_sha256=key, model=model, answer=answer))
-    return answer
+    key = _digest(model.encode(), system.encode(), user.encode(),
+                  *(a.kind.encode() + a.data for a in attachments))
+    ask = None if client is None else (
+        lambda: client.chat_json(system, user, model, attachments))
+    return _cached(folder, name, key, model, refresh, ask)
+
+
+class Transcriber(Protocol):
+    """What `transcribe_cached` needs: LLMClient, or a fake in tests."""
+
+    def transcribe_text(self, audio: bytes, model: str) -> str: ...
+
+
+def transcribe_cached(
+    client: Transcriber | None, folder: Path, name: str, audio: bytes, model: str,
+    refresh: bool = False,
+) -> str | None:
+    """GWDG Whisper's text for this audio (WAV), saved like a chat answer."""
+    key = _digest(model.encode(), audio)
+    ask = None if client is None else (
+        lambda: {"text": client.transcribe_text(audio, model)})
+    answer = _cached(folder, name, key, model, refresh, ask)
+    text = None if answer is None else answer.get("text")
+    return text if isinstance(text, str) else None

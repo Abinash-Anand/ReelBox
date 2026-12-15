@@ -142,6 +142,7 @@ class Transcript(BaseModel):
     backend: str
     model: str
     words: list[Word]
+    fixes: list[str] = Field(default_factory=list)  # proofreading: "old -> new" per fixed word
 
     @model_validator(mode="after")
     def _words_in_order(self) -> Transcript:
@@ -206,6 +207,8 @@ class CaptionStyle(BaseModel):
     outline_px: int = Field(ge=0)
     shadow_px: int = Field(ge=0)
     line_spacing: float = Field(gt=0)  # line height as a multiple of font size
+    highlight: bool = False  # the word being spoken takes highlight_color (word by word)
+    highlight_color: str = "#FFD400"
 
 
 class SafeZone(BaseModel):
@@ -394,6 +397,19 @@ class EvalStyle(BaseModel):
     same_within: float = Field(ge=0)  # before/after: relative changes below this are "same"
 
 
+class ProofreadStyle(BaseModel):
+    """GWDG fixes misheard words (names, terms) one word for one word; timing is kept."""
+
+    enabled: bool = False
+    word_list: str = ""  # file of names and terms spelled right, next to the style file
+    second_opinion: bool = True  # also send the audio to GWDG Whisper and show its text
+    transcription_model: str = "whisper-large-v3"
+    max_audio_s: float = Field(default=600, gt=0)  # longer audio: no second opinion
+    # A fix not on the word list needs the second opinion to have heard the new word, and to
+    # look this much like the word it replaces (difflib ratio): no rewrites.
+    min_similarity: float = Field(default=0.4, ge=0, le=1)
+
+
 class VoiceStyle(BaseModel):
     """Voice cleanup before levelling, for Reels with speech (ffmpeg filters; 0 = off)."""
 
@@ -420,6 +436,7 @@ class Style(BaseModel):
     transitions: TransitionStyle = Field(default_factory=TransitionStyle)
     graphics: GraphicsStyle = Field(default_factory=GraphicsStyle)
     voice: VoiceStyle = Field(default_factory=VoiceStyle)
+    proofread: ProofreadStyle = Field(default_factory=ProofreadStyle)
     llm: LLMStyle
     watch: WatchStyle
     eval: EvalStyle
@@ -452,6 +469,7 @@ class CaptionChunk(BaseModel):
     end: float = Field(ge=0)
     lines: list[str] = Field(min_length=1)
     word_indices: list[int] = Field(min_length=1)  # into Transcript.words
+    word_starts: list[float] = Field(default_factory=list)  # source seconds, one per shown word
 
 
 class Transition(BaseModel):

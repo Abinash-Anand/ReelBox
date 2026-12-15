@@ -77,9 +77,9 @@ video, audio models); the laptop (RTX 3050 Ti 4 GB, 16 GB RAM) does only what GW
 - [x] Voice cleanup (`voice:`: high-pass 80 Hz, afftdn 12 dB, de-esser, 2.5:1 compressor, +2 dB presence) for Reels with speech; eval `voice_snr_db`. Tune 21.7 -> 22.9, held-out 33.1 -> 36.5, full talk 29.7 -> 31.8 dB; levels unchanged (−14 LUFS, song added in Instagram on top). Echo removal: no ffmpeg filter does it well; left.
 
 ## Phase 10: Captions at CapCut level
-- [ ] The current word lights up; key words bigger or coloured.
-- [ ] GWDG proofreads captions against a user word list (names, jargon) without changing what was said.
-- [ ] Optional emoji on key words, per mood.
+- [x] The spoken word lights up (`captions.highlight`, crisp yellow, playful green; one ASS event per word from `CaptionChunk.word_starts`); playful accents still pop key words.
+- [x] Proofreading (`proofread.py`, `config/words.txt`): GWDG fixes misheard words one for one; a fix needs the word list, or GWDG Whisper hearing the same word and looking alike. Talk: "steps down" -> "count", "sedation" -> "suggestions"; a rewrite ("Yeah" -> "suggestions") refused.
+- [ ] Optional emoji on key words: parked. libass draws no colour emoji; it needs PNG overlays (with Phase 13's overlay work).
 
 ## Phase 11: Look
 - [ ] Colour grade per mood.

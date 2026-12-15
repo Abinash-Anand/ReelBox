@@ -22,6 +22,7 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli, "make_transcriber", lambda style: FakeTranscriber(words=WORDS))
     monkeypatch.setattr(cli, "make_face_detector", lambda style: None)
     monkeypatch.setattr(cli, "make_llm", lambda style: None)
+    monkeypatch.setattr(cli, "make_proofreader", lambda style: None)
 
 
 def _finished(clips: dict[str, Path], tmp_path: Path) -> tuple[Path, str]:

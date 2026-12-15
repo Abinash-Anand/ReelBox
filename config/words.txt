@@ -1,0 +1,10 @@
+# Names and terms the captions must spell right, one per line (# starts a comment).
+# The proofreading step (config/style.yaml: proofread) shows them to the model.
+Stuttgart
+Neckar
+ReelBox
+Codex
+hackathon
+smartwatch
+GWDG
+Instagram

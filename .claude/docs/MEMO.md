@@ -55,6 +55,9 @@ Add an entry only after it has been run and seen to work. Format: `[area] sympto
 - [plan] a 0.62 s caption ("in deep sleep") before the dip after the hook -> the dip's overlap shortened it -> `plan_transitions` shortens a transition to leave the last caption `min_duration_s`, or makes it a cut.
 - [gwdg] `/v1/audio/transcriptions`: `whisper-large-v3` is the only working model name (others return Hindi-looking garbage, no error); `verbose_json` + `timestamp_granularities[]=word` gives segments only, no words.
 - [gwdg] media in chat: OpenAI parts `image_url` (data:image/jpeg;base64) and `video_url` (data:video/mp4;base64) both work; models wrap JSON in ``` fences (extract_json copes). The MP4 must be fragmented when written to a pipe (`-movflags frag_keyframe+empty_moov`).
+- [proofread] a similarity guard alone let "used" -> "abused" through (ratio 0.8, meaning changed) -> off the word list a fix needs GWDG Whisper to have heard the new word too.
+- [plan] the Reel's last caption ("or not.") showed 0.63 s: the piece ended -> `plan.hold_short_captions` extends the piece into the free pause after it, up to `min_duration_s`.
+- [tests] proofreading ate FakeLLM's queued story answers -> separate `cli.make_proofreader` factory, patched to None in the CLI/eval tests.
 
 ## Tuning log
 | Date | Parameter | From -> to | Score (train / held-out) | Kept? |

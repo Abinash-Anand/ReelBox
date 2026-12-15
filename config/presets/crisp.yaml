@@ -8,6 +8,7 @@ pacing:
   max_length_s: 45
 
 captions:
+  highlight: true          # the spoken word lights up, word by word
   max_chars: 16
   max_duration_s: 2.0
 

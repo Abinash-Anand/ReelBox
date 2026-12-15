@@ -12,7 +12,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
 
-from reelbox import evaluate
+from reelbox import evaluate, proofread
 from reelbox.config import job_style, load_clip_set, load_style
 from reelbox.contracts import (
     CachedPick,
@@ -69,6 +69,11 @@ def make_llm(style: Style) -> LLMClient | None:
     return LLMClient.from_env(style.llm)
 
 
+def make_proofreader(style: Style) -> LLMClient | None:
+    """The client for proofreading (tests replace it separately from the story model)."""
+    return LLMClient.from_env(style.llm)
+
+
 # A stage does its work and returns warnings to show the user.
 StageFn = Callable[[Job, StageContext], list[str]]
 
@@ -88,10 +93,22 @@ def _stage_transcribe(job: Job, ctx: StageContext) -> list[str]:
     _ensure_media(job)
     clips = [(Path(c.path), c.media.duration_s if c.media else 0.0,
               bool(c.media and c.media.has_audio)) for c in job.sources]
+    folder = ctx.folder(job)
     result = transcribe.transcribe(
-        ctx.folder(job), clips, ctx.style.transcription, make_transcriber(ctx.style)
+        folder, clips, ctx.style.transcription, make_transcriber(ctx.style)
     )
-    return result.warnings
+    if not ctx.style.proofread.enabled or not result.transcript.words:
+        return result.warnings
+    client = make_proofreader(ctx.style)
+    wav = folder / transcribe.AUDIO_FILE
+    checked = proofread.proofread(
+        folder, result.transcript, ctx.style.proofread, ctx.style.base_dir, client,
+        ctx.style.llm.plan_model, wav.read_bytes() if wav.is_file() else None, client,
+        ctx.refresh_llm,
+    )
+    if checked.transcript.fixes:
+        save_artifact(folder, transcribe.TRANSCRIPT_FILE, checked.transcript)
+    return result.warnings + checked.warnings
 
 
 def _load[M: BaseModel](folder: Path, name: str, model: type[M], stage: str) -> M:
@@ -121,13 +138,16 @@ def _stage_plan(job: Job, ctx: StageContext) -> list[str]:
         full = ctx.style.pacing.model_copy(update={"max_length_s": budget})
         result = plan.with_scenes(speech, scenes, bounds, transcript, full,
                                   ctx.style.captions.min_duration_s)
-        edit = plan.with_look(result.plan, bounds, ctx.style.transitions, ctx.style.graphics,
+        held = plan.hold_short_captions(result.plan, transcript, bounds,
+                                        ctx.style.captions.min_duration_s)
+        edit = plan.with_look(held, bounds, ctx.style.transitions, ctx.style.graphics,
                               ctx.style.captions.min_duration_s)
         planned = sum(s.duration for s in edit.segments)
         seen = output_duration(edit.segments, overlaps(edit.segments, edit.transitions, bounds))
         if planned < budget - LENGTH_SLACK_S or seen >= target - LENGTH_SLACK_S:
             break  # all the material is in, or the Reel is as long as asked
         budget += target - seen
+    edit = plan.with_word_times(edit, transcript)
     save_artifact(folder, plan.PLAN_FILE, edit)
     return notes + result.warnings
 

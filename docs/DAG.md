@@ -11,8 +11,9 @@ reelbox watch <folder>: watch.FolderWatcher hands out each settled video -> cli.
    v  src/reelbox/stages/ingest.py :: create_job(), check_input()   (M1, built)
 [jobs/<id>/job.json]          schema: Job  (written only by cli.run_pipeline via store.save_job)
    |
-   v  src/reelbox/stages/transcribe.py :: transcribe()      (M2, built)
-[jobs/<id>/audio.wav, transcript.json]   schema: Transcript
+   v  src/reelbox/stages/transcribe.py :: transcribe()      (M2, built; Silero voice detection)
+   |     src/reelbox/proofread.py :: proofread(): GWDG Whisper second opinion + word list -> one-for-one word fixes
+[jobs/<id>/audio.wav, transcript.json, llm/second_opinion.json, llm/proofread.json]   schema: Transcript, CachedAnswer
    |
    v  src/reelbox/stages/plan.py :: plan_edit() (rules), plan_story() (LLM pick)   (M3, M5 built)
    |     cli._story_plan: numbered sentences -> llm.LLMClient (GWDG) -> StoryPick; any failure -> rules + warning

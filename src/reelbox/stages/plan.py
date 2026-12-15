@@ -741,3 +741,45 @@ def with_look(plan: EditPlan, bounds: Bounds, transitions: TransitionStyle,
     plan.emphasis = plan_emphasis(plan)
     plan.accents = plan_accents(plan, bounds, graphics)
     return plan
+
+
+def with_word_times(plan: EditPlan, transcript: Transcript) -> EditPlan:
+    """Give each caption the start time of each word it shows (for the word highlight).
+    A caption whose text doesn't split into its words one to one gets none."""
+    words = transcript.words
+    captions = []
+    for chunk in plan.captions:
+        shown = " ".join(chunk.lines).split(" ")
+        starts = [words[i].start for i in chunk.word_indices]
+        ok = len(shown) == len(starts)
+        captions.append(chunk.model_copy(update={"word_starts": starts if ok else []}))
+    return plan.model_copy(update={"captions": captions})
+
+
+def hold_short_captions(plan: EditPlan, transcript: Transcript, bounds: Bounds,
+                        min_caption_s: float) -> EditPlan:
+    """A caption cut short by the end of its piece (the Reel's last words, a jump) holds into
+    the pause after it, up to `min_caption_s`, when no word, other piece or clip edge is
+    there."""
+    segments = list(plan.segments)
+    captions = list(plan.captions)
+    starts = sorted(w.start for w in transcript.words)
+    for g, chunk in enumerate(captions):
+        k = next((i for i, s in enumerate(segments)
+                  if s.start - _EPS <= chunk.start < s.end), None)
+        if k is None:
+            continue
+        seg = segments[k]
+        later = [c for c in captions if seg.start <= c.start < seg.end and c.start > chunk.start]
+        want = chunk.start + min_caption_s
+        if later or seg.end >= want - _EPS:
+            continue
+        clip_end = bounds[clip_at(bounds, seg.start)][1]
+        next_word = next((t for t in starts if t > seg.end + _EPS), clip_end)
+        taken = [s.start for s in segments if s is not seg and s.start >= seg.end - _EPS]
+        limit = min([clip_end, next_word, *taken])
+        end = min(want, limit)
+        if end > seg.end + _EPS:
+            segments[k] = seg.model_copy(update={"end": end})
+            captions[g] = chunk.model_copy(update={"end": max(chunk.end, end)})
+    return plan.model_copy(update={"segments": segments, "captions": captions})

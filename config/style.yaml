@@ -43,6 +43,8 @@ captions:
   outline_px: 6
   shadow_px: 0
   line_spacing: 1.15
+  highlight: false        # the spoken word takes highlight_color, word by word (crisp, playful)
+  highlight_color: "#FFD400"
 
 # Instagram Reels UI covers these fractions of the frame (handle, caption, buttons).
 safe_zone:
@@ -113,6 +115,16 @@ voice:
   compress_ratio: 2.5         # evens loud and soft words...
   compress_threshold_db: -24  # ...above this level
   presence_db: 2              # a little lift around 3 kHz for clarity
+
+# GWDG proofreads the transcript: misheard names and terms are fixed, one word for one word
+# (timing kept). The second opinion sends the audio to GWDG Whisper (whisper-large-v3).
+proofread:
+  enabled: true
+  word_list: words.txt        # names and terms spelled right, one per line (config/words.txt)
+  second_opinion: true
+  transcription_model: whisper-large-v3
+  max_audio_s: 600
+  min_similarity: 0.4         # off the word list: the second opinion must have heard the fix, and it must look alike
 
 # Hook and story selection (sends the transcript text). GWDG may also get video, frames and audio: SPEC, GWDG first.
 llm:

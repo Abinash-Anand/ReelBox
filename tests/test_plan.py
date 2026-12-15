@@ -476,3 +476,23 @@ def test_a_lone_word_before_a_cut_takes_the_next_words() -> None:
         shown = to_output(segments, b.start) - to_output(segments, a.start)
         assert shown >= crisp.captions.min_duration_s - 1e-9, chunks
     assert [i for c in chunks for i in c.word_indices] == list(range(len(spec)))
+
+
+def test_last_caption_holds_into_the_pause_after_it() -> None:
+    from reelbox.contracts import CaptionChunk, EditPlan, Segment, Transcript, Word
+    from reelbox.stages.plan import hold_short_captions
+
+    words = [Word(text=t, start=s, end=s + 0.25, probability=0.9)
+             for t, s in [("or", 18.04), ("not.", 18.3), ("And", 18.9)]]
+    t = Transcript(language="en", language_probability=1, duration_s=30, backend="x",
+                   model="x", words=words)
+    cap = CaptionChunk(start=18.04, end=18.6, lines=["or not."], word_indices=[0, 1])
+    plan = EditPlan(segments=[Segment(start=10, end=18.6)], captions=[cap])
+    held = hold_short_captions(plan, t, [(0.0, 30.0)], 0.7)
+    assert held.segments[0].end == pytest.approx(18.74)
+    assert held.captions[0].end == pytest.approx(18.74)
+    tight = hold_short_captions(plan, t, [(0.0, 18.65)], 0.7)  # the clip ends first
+    assert tight.segments[0].end == pytest.approx(18.65)
+    early = words[2].model_copy(update={"start": 18.62})
+    soon = t.model_copy(update={"words": [*words[:2], early]})
+    assert hold_short_captions(plan, soon, [(0.0, 30.0)], 0.7).segments[0].end == 18.62
