@@ -3,7 +3,7 @@
 Max 40 lines. Update before each milestone commit and commit it with the code.
 
 ## Current focus
-- Polishing phase per `docs/TASKLIST.md` (user delegated all decisions; running phases in order without asking). Phases 0–5 done; next Phase 6 (hill climbing).
+- Polishing phase per `docs/TASKLIST.md` (user delegated all decisions; running phases in order without asking). Phases 0–6 done (Phase 6 on stand-ins; the Stuttgart serene loop waits for the user's clips).
 
 ## Completed and verified
 - M1–M5, moods (crisp, calm), M6a watch folder with `done/`: see git history and SPEC 1–13.
@@ -12,14 +12,16 @@ Max 40 lines. Update before each milestone commit and commit it with the code.
 - Phase 3 output format: `--resolution 1080p|2k|4k --fps 30|60|source` on run/rerun/watch; one question on a terminal only (`cli._ask_format`); kept on `Job.output_format`; "source" snaps phone VFR (59.87) to 59.94 = 60000/1001; preview ≤ 30 fps; upscale warning only when a smaller size would look the same.
 - Phase 4 multi-clip: `reelbox run a.mp4 b.mp4 c.mp4`; watch subfolder = one Reel (moves to `done/` as a folder). Joined timeline (`timeline.clip_bounds/to_local/split_at_clips`); one Whisper pass over joined audio; scenes (`pacing.scenes`, `scene_min_s/max_s`); `JobFraming` per clip, `framing.min_face_px`; render pieces per clip (`media.Piece`, `media.Cut`). No audio / no speech now make a picture-only Reel (SPEC 10 changed, 18).
 - Phase 5 themes: moods serene / crisp / calm / playful; `motion:` (key-point punch-ins, drift), `transitions:` (crossfade/dip via `timeline.overlaps`, xfade/acrossfade), `graphics:` (`--title` card, crisp callouts, playful accents spaced ≥ 60/cap s). Captions split at jumps; one caption at a time. Eval adds captions_one_at_a_time, captions_within_a_shot, graphics_in_safe_zone, accents_capped, length_matches_plan.
-- Checks: 191 fast + 3 slow tests; `ruff check src tests && mypy src tests` clean.
+- Phase 6 tuning (MEMO tuning log, SPEC decisions): Whisper `medium` + `transcribe.tighten_words` (noise-floor trimming of word edges), `framing.min_face_share` 0.06, `plan._borrow` for short captions, eval `jump_level_step_db` replaces the misleading `cut_jump_db`.
+- Checks: 195 fast + 3 slow tests; `ruff check src tests && mypy src tests` clean.
 
-## Real clips (scratch, not in git)
-- Hackathon talk job `f942a9d32d99-v1` in `<scratchpad>/hack/jobs` (`--jobs-dir`): labels baseline / pieces (plain), crisp-v0, playful-v0/v1; now in the playful mood. Worst soft metric: cut loudness jump (crisp 16.9 dB max).
-- Multi-clip stand-in `89a68949189a-v1` in `<scratchpad>/multi/jobs`: hackathon 0–22 s + gradient scenery + 38–60 s; serene + title "Codex hackathon, Stuttgart": 37.7 s, 3 crossfades, labels serene-v0/v1, 13/13 hard.
+## Real clips (scratch, not in git; `<scratchpad>` = /tmp/claude-0/s/492970451187/scratchpad)
+- Tuning set `<scratchpad>/tune/clips.yaml`: talkA (hackathon 0–30 s) tune, talkB (30–60 s) held-out, crisp; labels base, it1 … it6b.
+- Full talk `f942a9d32d99-v1` in `<scratchpad>/hack/jobs` (playful now; labels crisp-v0, playful-*); multi-clip stand-in `89a68949189a-v1` in `<scratchpad>/multi/jobs` (serene + title; calm-v0, serene-final2).
 
 ## Next step
-1. Phase 6: hill climbing with `reelbox eval --against` (protocol in TASKLIST); first target the cut loudness jump (crisp hackathon), then serene stand-in, calm, playful.
+1. When the user's Stuttgart clips arrive: `reelbox --mood serene run <clips> --title "..."`, then a serene loop with `reelbox eval --against`.
+2. Ideas not done: per-piece level matching at moved hooks (2–4 dB steps measured); a face-in-frame metric for the eval.
 
 ## Open questions
 - Real Stuttgart winter-walk clips (D5) still to come; stand-ins in use.

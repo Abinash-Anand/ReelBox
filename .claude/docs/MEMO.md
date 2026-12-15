@@ -44,6 +44,9 @@ Add an entry only after it has been run and seen to work. Format: `[area] sympto
 - [render] xfade needs one time base on both inputs -> each piece chain ends in `fps=<rate>` when the Reel has transitions (plain cuts keep the old graph).
 - [eval] `cut_jump_db` (momentary 400 ms before vs after each cut) read 14–17 dB on clean edits -> it measured a word's decay + pause against the next word's onset, i.e. speech itself -> replaced by `jump_level_step_db`: short-term (3 s) loudness before vs after, only at speech-to-speech jumps (moved hook, clip change); across a removed pause the step is the speaker's own.
 - [plan] talkB: last caption "to study." shown 0.55 s -> the clip ends right after it, so it can't grow forward and didn't fit merged -> `plan._borrow` moves the previous caption's last words into it while both stay >= min_duration_s.
+- [transcribe] Whisper medium hears better than small but kept 3 of small's 9 pauses (> 0.25 s) on talkB; playful full talk fell to 4.5 cuts/min -> medium's word timestamps run on into the following silence -> `transcribe.tighten_words` trims word edges within `trim_floor_margin_db` of the room's noise floor (10th-percentile 10 ms frame), never closer than `trim_below_db` to the speech level (95th). A fixed "35 dB under speech" was too timid in a reverberant room (floor at -33).
+- [plan] lone "And" caption (0.6 s) before a newly cut pause -> starts a sentence, so it can't take the previous caption's words -> `_borrow` also takes the next caption's first words.
+- [env] faster-whisper `transcribe(path)` fails with this PyAV (`metadata_errors` kwarg) -> pass samples from `media.load_pcm16` (the stage already does).
 
 ## Tuning log
 | Date | Parameter | From -> to | Score (train / held-out) | Kept? |
@@ -55,3 +58,6 @@ Add an entry only after it has been run and seen to work. Format: `[area] sympto
 | 2026-12-15 | it1: short last caption borrows words (`plan._borrow`) | — | hard 13/13 / 13/13; nothing else changed | Yes |
 | 2026-12-15 | it2: loudness metric fixed (see quirk line) | cut jump 1.0 / 14.2 dB max -> jump level step 2.1 / 3.4 dB | the 14–17 dB "jumps" were speech envelope; real level steps at jumps are 2–3.4 dB (multi serene 0.4) | metric |
 | 2026-12-15 | it3: `framing.min_face_share` | 0 -> 0.06 (base zoom ≤ `max_scale` 1.3) | stage talk face was 4.2% of the height; now 1.3× and followed: hard 13/13 / 13/13, crop speed p95 0 -> 0.31 / 0, reversals 0 -> 0.15 / 0.04 per s; frames clearly better; multi + full talk still 13/13 | Yes |
+| 2026-12-15 | it4: `transcription.model` | small -> medium | text clearly better on held-out (sleep walker, smartwatch, open to suggestions); same speed (12 s per 30 s of audio, 4 CPUs); hard 13/13 / 13/13, but held-out cuts/min 18.8 -> 8.5 (pauses folded into words) | Yes, with it5–6 |
+| 2026-12-15 | it5: `tighten_words`, 35 dB under speech | off -> on | held-out cuts/min 8.5 -> 12.8; full playful talk still 4.5 cuts/min, 8 silences > 0.25 s | replaced by it6 |
+| 2026-12-15 | it6: noise-floor trimming (`trim_floor_margin_db` 6, `trim_below_db` 25) + caption lends forward | — | hard 13/13 / 13/13; cuts/min 7.3 / 15.0, words kept 88% / 100%, longest pause 253 / 280 ms; regression: playful talk 4.5 -> 14.6 cuts/min, silences > 0.3 s 8 -> 2, 13/13; multi serene 13/13 | Yes |

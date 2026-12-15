@@ -418,3 +418,24 @@ def test_a_short_last_caption_borrows_words_instead_of_flashing() -> None:
     assert min(shown) >= crisp.captions.min_duration_s - 1e-9, chunks
     assert " ".join(chunks[-1].lines).endswith("to study.")
     assert [i for c in chunks for i in c.word_indices] == list(range(len(text)))
+
+
+def test_a_lone_word_before_a_cut_takes_the_next_words() -> None:
+    from reelbox.contracts import Segment
+    from reelbox.stages.plan import build_captions
+
+    crisp = load_style(mood="crisp")
+    # talkA: a sentence ends, "And" | cut | a caption too full to take "And" in: "And"
+    # starts a sentence and alone fills only 0.6 s before the cut
+    spec = [("Sleepwalkers", 0.0, 0.6), ("wander", 0.65, 0.9), ("at", 0.95, 1.05),
+            ("night.", 1.1, 1.5),
+            ("And", 1.6, 1.8), ("therefore", 3.0, 3.4), ("these", 3.45, 3.7),
+            ("sleepwalkers", 3.75, 4.3), ("go", 4.35, 4.5), ("out.", 4.55, 4.9)]
+    t = make(spec)
+    segments = [Segment(start=0, end=2.0), Segment(start=2.95, end=5.2)]  # the pause is cut
+    chunks = build_captions(t.words, list(range(len(spec))), segments, crisp.pacing,
+                            crisp.captions)
+    for a, b in zip(chunks, chunks[1:], strict=False):
+        shown = to_output(segments, b.start) - to_output(segments, a.start)
+        assert shown >= crisp.captions.min_duration_s - 1e-9, chunks
+    assert [i for c in chunks for i in c.word_indices] == list(range(len(spec)))

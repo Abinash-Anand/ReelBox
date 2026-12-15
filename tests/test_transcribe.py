@@ -133,3 +133,24 @@ def test_real_whisper_gives_word_times(tmp_path: Path, lang: str, text: str) -> 
     assert t.language == lang and len(t.words) >= 6
     assert all(b.start >= a.start for a, b in zip(t.words, t.words[1:], strict=False))
     assert t.words[-1].end <= t.duration_s + 0.5
+
+
+def test_word_edges_are_trimmed_to_the_sound_never_grown() -> None:
+    from reelbox.config import load_style
+    from reelbox.contracts import Word
+    from reelbox.stages.transcribe import tighten_words
+
+    style = load_style().transcription
+    rate = 16_000
+    t = np.arange(3 * rate) / rate
+    tone = 0.3 * np.sin(2 * np.pi * 220 * t)
+    hiss = 0.0005 * np.random.default_rng(0).standard_normal(len(t))  # room tone, -55 dB
+    samples = np.where((t >= 1.0) & (t < 1.5), tone, hiss).astype(np.float32)
+    words = [Word(text="long", start=0.8, end=1.9, probability=0.9),  # runs into silence
+             Word(text="tiny", start=2.2, end=2.3, probability=0.9)]  # all silence: kept
+    out = tighten_words(words, samples, rate, style)
+    assert out[0].start == pytest.approx(1.0, abs=0.011)
+    assert out[0].end == pytest.approx(1.5, abs=0.011)
+    assert (out[1].start, out[1].end) == (2.2, 2.3)  # never below trim_min_word_ms
+    off = style.model_copy(update={"trim_below_db": 0})
+    assert tighten_words(words, samples, rate, off) == words

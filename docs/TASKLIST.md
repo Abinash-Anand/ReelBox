@@ -55,7 +55,7 @@ Protocol per iteration: run → read the eval and contact sheet → name one iss
 setting behind it → change one thing → rerun from the earliest affected stage (`--from plan` or
 `--from frame`, model answers stay cached) → keep only if hard checks hold and the target metric
 or the frames improve on both the tuning and held-out clips; otherwise revert. One MEMO row each.
-- [ ] Hackathon talk, `crisp`: baseline, then iterations until no open issue.
-- [ ] Stuttgart winter batch, `serene`: baseline, then iterations.
-- [ ] A `calm` and a `playful` clip (from the user): baseline, then iterations.
-- [ ] Results and final settings recorded in MEMO and SPEC.
+- [x] Hackathon talk, `crisp`: tuned on the first half, held out the second (`<scratchpad>/tune/clips.yaml`). Six iterations (MEMO tuning log): short end captions, loudness metric fixed (it measured speech, not edits), small-face base zoom, Whisper medium with silent word edges trimmed, lone captions take neighbouring words. Both halves 13/13.
+- [ ] Stuttgart winter batch, `serene`: waiting for the clips (D5). Stand-in (talk parts + generated scenery) 13/13 with title and crossfades.
+- [x] `calm` and `playful` on stand-ins (multi-clip calm 12/12; full talk playful 13/13, 14.6 cuts/min, accents spaced). To repeat on the user's own clips when they come.
+- [x] Results and final settings recorded in MEMO and SPEC.

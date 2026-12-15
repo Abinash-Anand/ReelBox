@@ -163,6 +163,12 @@ class TranscriptionStyle(BaseModel):
     # is a Whisper echo ("textbook." + "book."): it is merged back into that word.
     echo_max_probability: float = Field(ge=0, le=1)
     echo_max_gap_ms: int = Field(ge=0)
+    # Silent word edges are trimmed off, so pauses Whisper folded into words can be cut:
+    # silence is under the noise floor + trim_floor_margin_db, and always at least
+    # trim_below_db under the speech level (0 = off). Words keep trim_min_word_ms.
+    trim_below_db: float = Field(default=0.0, ge=0)
+    trim_floor_margin_db: float = Field(default=6.0, ge=0)
+    trim_min_word_ms: int = Field(default=60, ge=0)
 
 
 class PacingStyle(BaseModel):

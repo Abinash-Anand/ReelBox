@@ -137,15 +137,24 @@ def _fits(words: list[Word], idx: list[int], style: CaptionStyle) -> bool:
 
 def _borrow(groups: list[list[int]], g: int, words: list[Word], style: CaptionStyle,
             shown: Callable[[int], float]) -> None:
-    """A caption still too short (at the end of a clip, say) takes the previous caption's last
-    words, while those fit and the previous caption stays long enough."""
+    """A caption still too short (at the end of a clip, or a lone word before a cut) takes
+    the previous caption's last words, or else the next caption's first words, while those
+    fit, stay in the same sentence, and the neighbour stays long enough."""
     while g > 0 and len(groups[g - 1]) > 1 and shown(g) < style.min_duration_s:
         before, here = groups[g - 1], groups[g]
         if ends_sentence(words[before[-1]]) or not _fits(words, [before[-1], *here], style):
-            return
+            break
         groups[g - 1], groups[g] = before[:-1], [before[-1], *here]
         if shown(g - 1) < style.min_duration_s:
             groups[g - 1], groups[g] = before, here
+            break
+    while g + 1 < len(groups) and len(groups[g + 1]) > 1 and shown(g) < style.min_duration_s:
+        here, after = groups[g], groups[g + 1]
+        if ends_sentence(words[here[-1]]) or not _fits(words, [*here, after[0]], style):
+            return
+        groups[g], groups[g + 1] = [*here, after[0]], after[1:]
+        if shown(g + 1) < style.min_duration_s:
+            groups[g], groups[g + 1] = here, after
             return
 
 
