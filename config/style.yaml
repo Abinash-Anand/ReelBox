@@ -99,7 +99,7 @@ graphics:
   accent_pop_ms: 120
   accent_min_letters: 5   # shorter words (without digits) aren't accented
 
-# Hook and story selection. Only the transcript text is sent, never video or audio.
+# Hook and story selection (sends the transcript text). GWDG may also get video, frames and audio: SPEC, GWDG first.
 llm:
   enabled: true
   base_url: https://chat-ai.academiccloud.de/v1

@@ -60,5 +60,48 @@ or the frames improve on both the tuning and held-out clips; otherwise revert. O
 - [x] `calm` and `playful` on stand-ins (multi-clip calm 12/12; full talk playful 13/13, 14.6 cuts/min, accents spaced). To repeat on the user's own clips when they come.
 - [x] Results and final settings recorded in MEMO and SPEC.
 
+## Phase 7+: production-ready Reels, GWDG first (planned 2026-12-15)
+Goal: a Reel the user posts after only adding a song in Instagram. AI work goes to GWDG (text, images,
+video, audio models); the laptop (RTX 3050 Ti 4 GB, 16 GB RAM) does only what GWDG can't.
+
+## Phase 7: First real Reel and the user's controls
+- [ ] Make a Reel from the user's 3 clips with today's version; the user compares it with their CapCut edit; gaps go in MEMO.
+- [ ] `--length <s>`: target length on run/rerun/watch.
+- [ ] `--brief "..."`: focus and vibe in the user's words, sent to the story model.
+
+## Phase 8: GWDG as the AI backend
+- [ ] Find the GWDG transcription models (`/v1/audio/transcriptions` exists) and compare them with local Whisper medium on EN and DE; keep local as the fallback.
+- [ ] Media client in `llm.py`: images and short low-res clips to the vision and video models, cached in the job folder like every answer.
+
+## Phase 9: Clean voice
+- [ ] Noise and room-echo removal, even tone across clips; headroom for an Instagram song.
+
+## Phase 10: Captions at CapCut level
+- [ ] The current word lights up; key words bigger or coloured.
+- [ ] GWDG proofreads captions against a user word list (names, jargon) without changing what was said.
+- [ ] Optional emoji on key words, per mood.
+
+## Phase 11: Look
+- [ ] Colour grade per mood.
+- [ ] More transitions (zoom, whip, blur) besides cut and fades; subtle sound effects on them (user to confirm, else park with music).
+- [ ] Level matching where the hook is moved (2–4 dB steps measured).
+
+## Phase 12: Visual intelligence (GWDG vision and video models)
+- [ ] Shot scoring (sharpness, shake, composition); keep the best scenery moments.
+- [ ] Clip descriptions so the story uses what is seen as well as what is said.
+- [ ] Face-in-frame check in the eval.
+
+## Phase 13: B-roll and effects
+- [ ] B-roll from the user's photo/clip folder, matched to what is said.
+- [ ] Text behind the subject (person cut-out).
+- [ ] Speed ramps and slow motion on scenery.
+
+## Phase 14: The laptop
+- [ ] Run on the RTX 3050 Ti: NVENC encoding and GPU work for what stays local; measure speed.
+
+## Phase 15: Ready to post, and the user's taste
+- [ ] Cover frame, post text and hashtags.
+- [ ] Comparison loop: the user's CapCut edit vs ReelBox, their verdict saved and turned into eval checks.
+
 ## Parked
 - Music (pick, duck under the voice, cut on the beat): the user adds the song in Instagram (SPEC decision, 2026-12-15).

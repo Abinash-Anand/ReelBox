@@ -54,7 +54,7 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 | Python 3.12+ CLI with ffmpeg, on the laptop | Private, no hosting; ffmpeg does all cutting and rendering | 2026-12-15 |
 | Pipeline of stages, each writing JSON validated by pydantic | Re-run or fix one stage without rebuilding the rest | 2026-12-15 |
 | LLM steps use GWDG Academic Cloud / SAIA (OpenAI-compatible API) | User's academic access instead of a paid API or a heavy local model | 2026-12-15 |
-| Only transcript text goes to the LLM, never video | Fewer tokens, privacy, lower rate-limit use | 2026-12-15 |
+| ~~Only transcript text goes to the LLM, never video~~ Replaced: GWDG first. Video, frames, audio and text may go to GWDG; the laptop does only what GWDG can't (cutting and rendering, per-frame face tracking, anything GWDG has no model for) | User decision: GWDG is an EU university service under GDPR and they trust it; its vision, video and audio models make ReelBox stronger than small local models on a 4 GB GPU | 2026-12-15 |
 | Style guide and moods in YAML | Changing the look never touches code | 2026-12-15 |
 | Transcription: local faster-whisper, audio passed as 16 kHz numpy samples | Word timestamps and EN/DE detection verified on test speech; GWDG Whisper can be added later as a second backend | 2026-12-15 |
 | Default max Reel length 60 s (`crisp` 45 s), in `config/style.yaml` | User accepted defaults; change any time | 2026-12-15 |

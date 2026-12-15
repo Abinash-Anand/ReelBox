@@ -1,7 +1,7 @@
 """Small client for an OpenAI-compatible chat API (GWDG / SAIA by default).
 
-Only text goes out. The API key is read from the environment variable named in the
-style guide and is never written anywhere.
+Today only text goes out (GWDG may also get media: SPEC, GWDG first). The API key is
+read from the environment variable named in the style guide and is never written anywhere.
 """
 
 from __future__ import annotations
