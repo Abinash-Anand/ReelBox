@@ -1,6 +1,7 @@
 """Stage 3: decide what to keep (pauses, fillers, length) and how captions are grouped.
 
-Rules only for now; M5 adds hook and story selection by an LLM. Writes edit_plan.json.
+`plan_edit` uses rules only. `plan_story` applies an LLM's StoryPick: the hook sentences
+go first, then the kept sentences in source order. Writes edit_plan.json.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from reelbox.contracts import (
     PacingStyle,
     Segment,
     StageError,
+    StoryPick,
     Transcript,
     Word,
 )
@@ -57,6 +59,8 @@ def build_segments(
     first, last = words[kept[0]], words[kept[-1]]
     segments: list[Segment] = []
     start = max(0.0, first.start - pacing.lead_in_ms / 1000)
+    if kept[0] > 0:  # never show the end of a word that was left out
+        start = min(first.start, max(start, words[kept[0] - 1].end))
     for a, b in zip(kept, kept[1:], strict=False):
         prev, nxt = words[a], words[b]
         between = [i for i in range(a + 1, b) if i in dropped]
@@ -76,6 +80,8 @@ def build_segments(
             segments.append(Segment(start=start, end=cut_out))
         start = resume
     end = min(duration, last.end + pacing.tail_ms / 1000)
+    if kept[-1] + 1 < len(words):
+        end = min(end, words[kept[-1] + 1].start)
     end = max(end, last.end)
     if end - start >= MIN_SEGMENT_S:
         segments.append(Segment(start=start, end=end))
@@ -214,5 +220,151 @@ def plan_edit(transcript: Transcript, pacing: PacingStyle, captions: CaptionStyl
         segments=segments,
         captions=build_captions(words, kept, segments, pacing, captions),
         dropped_words=sorted(i for i in dropped if i < kept[-1]),
+    )
+    return PlanResult(plan=plan, warnings=warnings)
+
+
+PICK_FILE = "llm_pick.json"
+LONG_SENTENCE_WORDS = 40
+
+STORY_SYSTEM = """You edit talking-head recordings into short vertical videos (Instagram Reels).
+You get the transcript split into numbered sentences, each with its length in seconds.
+Choose:
+- "hook": 1 or 2 consecutive sentences that grab attention in the first seconds: a bold
+  claim, a surprising fact, a question or a strong result. They are moved to the very start.
+- "keep": the sentences that tell the clearest, strongest story after the hook, in their
+  given order. Leave out false starts, repeats, tangents and small talk. Do not list the
+  hook sentences again.
+Hook plus kept sentences must add up to at most {max_s:.0f} seconds.
+Never rewrite the text; only choose sentence numbers.
+Answer with JSON only, no other text:
+{{"hook": [numbers], "keep": [numbers], "reason": "one short sentence"}}"""
+
+
+class PickError(ValueError):
+    """The LLM's pick can't be used. The message is safe to show the user."""
+
+
+def split_sentences(words: list[Word]) -> list[list[int]]:
+    """Word indices of each sentence. Very long unpunctuated runs split at their longest pause."""
+    sentences: list[list[int]] = []
+    current: list[int] = []
+    for i, word in enumerate(words):
+        current.append(i)
+        if ends_sentence(word):
+            sentences.append(current)
+            current = []
+    if current:
+        sentences.append(current)
+    out: list[list[int]] = []
+    pending = list(reversed(sentences))
+    while pending:
+        sent = pending.pop()
+        if len(sent) <= LONG_SENTENCE_WORDS:
+            out.append(sent)
+            continue
+        cut = max(range(1, len(sent)), key=lambda k: words[sent[k]].start - words[sent[k - 1]].end)
+        pending.extend([sent[cut:], sent[:cut]])
+    return out
+
+
+def story_prompt(
+    transcript: Transcript, sentences: list[list[int]], pacing: PacingStyle
+) -> tuple[str, str]:
+    """System and user messages asking for a StoryPick. Only transcript text is sent."""
+    fillers = set(find_fillers(transcript, pacing))
+    words = transcript.words
+    lines = [f"Language: {transcript.language}", "Sentences:"]
+    for n, sent in enumerate(sentences):
+        text = " ".join(words[i].text for i in sent if i not in fillers) or "(filler only)"
+        length = words[sent[-1]].end - words[sent[0]].start
+        lines.append(f"[{n}] ({length:.1f} s) {text}")
+    return STORY_SYSTEM.format(max_s=pacing.max_length_s), "\n".join(lines)
+
+
+def _separate(
+    first: list[Segment], second: list[Segment]
+) -> tuple[list[Segment], list[Segment]]:
+    """Cut both lists at the middle of any source overlap, so no moment plays twice.
+
+    Overlaps only come from padding (lead-in, tail), so the middle lies between words.
+    """
+    a = [[seg.start, seg.end] for seg in first]
+    b = [[seg.start, seg.end] for seg in second]
+    for x in a:
+        for y in b:
+            lo, hi = max(x[0], y[0]), min(x[1], y[1])
+            if lo >= hi:
+                continue
+            mid = (lo + hi) / 2
+            if x[0] <= y[0]:  # x comes first in the source
+                x[1], y[0] = mid, mid
+            else:
+                y[1], x[0] = mid, mid
+
+    def keep(spans: list[list[float]]) -> list[Segment]:
+        return [Segment(start=s, end=e) for s, e in spans if e - s >= MIN_SEGMENT_S]
+
+    return keep(a), keep(b)
+
+
+def plan_story(
+    transcript: Transcript, pacing: PacingStyle, captions: CaptionStyle, pick: StoryPick
+) -> PlanResult:
+    """Hook sentences first, then the kept sentences in source order."""
+    words = transcript.words
+    sentences = split_sentences(words)
+    count = len(sentences)
+    for n in [*pick.hook, *pick.keep]:
+        if not 0 <= n < count:
+            raise PickError(f"The pick names sentence {n}, but there are only {count}.")
+    hook_ids = sorted(set(pick.hook))
+    keep_ids = sorted(set(pick.keep) - set(hook_ids))
+    fillers = set(find_fillers(transcript, pacing))
+
+    def kept_words(ids: list[int]) -> list[int]:
+        return [i for n in ids for i in sentences[n] if i not in fillers]
+
+    def segments_for(ids: list[int]) -> list[Segment]:
+        kept = kept_words(ids)
+        if not kept:
+            return []
+        others = set(range(len(words))) - set(kept)
+        return build_segments(words, kept, others, pacing, transcript.duration_s)
+
+    hook_segments = segments_for(hook_ids)
+    if not hook_segments:
+        raise PickError("The hook the model picked has only filler words.")
+    if output_duration(hook_segments) > pacing.max_length_s:
+        raise PickError(
+            f"The hook the model picked is {output_duration(hook_segments):.0f} s long, "
+            f"over the {pacing.max_length_s:.0f} s limit."
+        )
+    warnings: list[str] = []
+    dropped_story: list[int] = []
+    while True:
+        hook_cut, story_segments = _separate(hook_segments, segments_for(keep_ids))
+        total = output_duration(hook_cut) + output_duration(story_segments)
+        if total <= pacing.max_length_s or not keep_ids:
+            hook_segments = hook_cut
+            break
+        dropped_story.insert(0, keep_ids.pop())
+    if dropped_story:
+        warnings.append(
+            f"The model's pick was over the {pacing.max_length_s:.0f} s limit; "
+            f"left out its last {len(dropped_story)} sentence(s)."
+        )
+    hook_kept, story_kept = kept_words(hook_ids), kept_words(keep_ids)
+    chunks = build_captions(words, hook_kept, hook_segments, pacing, captions)
+    if story_kept and story_segments:
+        chunks += build_captions(words, story_kept, story_segments, pacing, captions)
+    shown = set(hook_kept) | set(story_kept)
+    shown_sentences = {i for n in [*hook_ids, *keep_ids] for i in sentences[n]}
+    plan = EditPlan(
+        segments=[*hook_segments, *story_segments],
+        captions=chunks,
+        dropped_words=sorted(shown_sentences - shown),
+        hook=Segment(start=hook_segments[0].start, end=hook_segments[-1].end),
+        source="llm",
     )
     return PlanResult(plan=plan, warnings=warnings)

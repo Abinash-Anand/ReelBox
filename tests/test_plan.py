@@ -3,8 +3,17 @@ from pathlib import Path
 import pytest
 
 from reelbox.config import load_style
-from reelbox.contracts import StageError, Transcript, Word
-from reelbox.stages.plan import ends_sentence, find_fillers, plan_edit, wrap
+from reelbox.contracts import StageError, StoryPick, Transcript, Word
+from reelbox.stages.plan import (
+    PickError,
+    ends_sentence,
+    find_fillers,
+    plan_edit,
+    plan_story,
+    split_sentences,
+    story_prompt,
+    wrap,
+)
 from reelbox.timeline import output_duration, to_output
 
 STYLE = load_style(Path("config/style.yaml"))
@@ -132,3 +141,80 @@ def test_no_single_word_caption_after_a_long_one() -> None:
     t = make([(w, i * 0.3, i * 0.3 + 0.25) for i, w in enumerate(text)])
     plan = plan_edit(t, PACING, CAPTIONS).plan
     assert all(len(c.word_indices) > 1 for c in plan.captions)
+
+
+def story() -> Transcript:
+    """Four sentences, 1 s apart; the third is the strong one."""
+    spec: list[tuple[str, float, float]] = []
+    texts = ["So um today we talk.", "It is about sleep.", "Sleep doubles your focus!",
+             "Thanks for watching."]
+    t = 0.5
+    for sentence in texts:
+        for word in sentence.split():
+            spec.append((word, t, t + 0.3))
+            t += 0.4
+        t += 1.0
+    return make(spec)
+
+
+def test_sentences_and_prompt_hold_only_text() -> None:
+    t = story()
+    sentences = split_sentences(t.words)
+    assert len(sentences) == 4
+    system, user = story_prompt(t, sentences, PACING)
+    assert '"hook"' in system and "60 seconds" in system
+    assert "[2] (" in user and "Sleep doubles your focus!" in user
+    assert "um" not in user.split()  # fillers left out of the prompt
+
+
+def test_long_unpunctuated_run_is_split_at_its_longest_pause() -> None:
+    spec = [(f"w{i}", i * 0.4, i * 0.4 + 0.3) for i in range(60)]
+    spec[30] = ("w30", 30 * 0.4 + 2.0, 30 * 0.4 + 2.3)
+    spec = spec[:31] + [(w, s + 2.0, e + 2.0) for w, s, e in spec[31:]]
+    sentences = split_sentences(make(spec).words)
+    assert [len(s) for s in sentences] == [30, 30]
+
+
+def test_story_puts_hook_first_then_keeps_source_order() -> None:
+    t = story()
+    result = plan_story(t, PACING, CAPTIONS, StoryPick(hook=[2], keep=[3, 1], reason="x"))
+    plan = result.plan
+    assert plan.source == "llm" and plan.hook is not None
+    hook_words = [w for w in t.words if plan.hook.start <= w.start < plan.hook.end]
+    assert [w.text for w in hook_words] == ["Sleep", "doubles", "your", "focus!"]
+    assert plan.segments[0].start == plan.hook.start
+    assert plan.segments[1].start < plan.hook.start  # sentence 1 plays after the hook
+    texts = [" ".join(c.lines) for c in plan.captions]
+    assert texts[0].startswith("Sleep") and texts[-1].endswith("watching.")
+    assert all("today" not in x for x in texts)  # sentence 0 left out
+    for c in plan.captions:  # every caption shows after it starts, in output time
+        start = to_output(plan.segments, c.start)
+        assert to_output(plan.segments, c.end, not_before=start) > start
+    # no source time is played twice
+    spans = sorted((s.start, s.end) for s in plan.segments)
+    assert all(a[1] <= b[0] for a, b in zip(spans, spans[1:], strict=False))
+
+
+def test_bad_picks_are_rejected() -> None:
+    t = story()
+    with pytest.raises(PickError, match="sentence 9"):
+        plan_story(t, PACING, CAPTIONS, StoryPick(hook=[9]))
+    short = PACING.model_copy(update={"max_length_s": 1.0})
+    with pytest.raises(PickError, match="over the 1 s limit"):
+        plan_story(t, short, CAPTIONS, StoryPick(hook=[2]))
+
+
+def test_story_over_the_limit_drops_its_last_sentences() -> None:
+    t = story()
+    limit = PACING.model_copy(update={"max_length_s": 5.0})
+    result = plan_story(t, limit, CAPTIONS, StoryPick(hook=[2], keep=[0, 1, 3]))
+    assert output_duration(result.plan.segments) <= 5.0
+    assert result.warnings and "left out its last" in result.warnings[0]
+
+
+def test_hook_next_to_a_kept_sentence_shares_no_source_time() -> None:
+    t = make([("One", 0.5, 0.8), ("two.", 0.9, 1.2), ("Three", 1.4, 1.7), ("four.", 1.8, 2.1)])
+    plan = plan_story(t, PACING, CAPTIONS, StoryPick(hook=[1], keep=[0])).plan
+    hook, rest = plan.segments[0], plan.segments[-1]
+    assert rest.end <= hook.start
+    assert rest.end >= 1.2 and hook.start <= 1.4  # no word clipped
