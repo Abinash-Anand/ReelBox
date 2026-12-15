@@ -6,7 +6,7 @@ A personal CLI studio that turns raw talking-head recordings into captioned vert
 | Task | Command |
 | :--- | :--- |
 | Install | `pip install -e ".[dev]"` (also needs `ffmpeg` on PATH) |
-| Run | `reelbox [--style f.yaml] [--mood crisp\|calm] [--out-dir out] run <video> [--preview] [--new-version] [--refresh-llm]`; `reelbox rerun <job-id> [--from <stage>] [--preview] [--refresh-llm]`; `reelbox status [job-id]` |
+| Run | `reelbox [--style f.yaml] [--mood crisp\|calm] [--out-dir out] run <video> [--preview] [--new-version] [--refresh-llm]`; `reelbox rerun <job-id> [--from <stage>] [--preview] [--refresh-llm]`; `reelbox status [job-id]`; `reelbox watch <folder> [--once] [--preview]` |
 | Test one file | `pytest -q --tb=short <file>` |
 | Test all (fast; skips real-model tests) | `pytest -q --tb=short 2>&1 \| tail -20` |
 | Real-model tests (downloads Whisper `tiny`) | `pytest -q --tb=short -m slow 2>&1 \| tail -20` |

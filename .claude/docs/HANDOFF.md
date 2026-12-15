@@ -3,7 +3,7 @@
 Max 40 lines. Update before each milestone commit and commit it with the code.
 
 ## Current focus
-- v1 (M1–M5 plus the crisp/calm moods) is built; every in-scope item in `docs/SPEC.md` is done, and the real-model hook check is done. Waiting on the user for a real recording (face + voice). M6 (watch folder, tuning harness, more presets) is outside v1: ask before starting it.
+- v1 (M1–M5 plus moods) is built and checked with the real model. M6 started at the user's request: M6a watch folder is built. Tuning harness and more presets are still out of scope: ask first. Waiting on the user for a real recording (face + voice).
 
 ## Completed and verified
 - M1 Skeleton; M2 Transcription; M3 First complete Reel; M4 Framing (face path, lift, zooms).
@@ -17,6 +17,7 @@ Max 40 lines. Update before each milestone commit and commit it with the code.
 - Moods (109 fast + 3 slow tests): `config/presets/crisp.yaml` (45 s, tight pauses, zooms every 4 s at 1.12) and `calm.yaml` (looser pauses, zooms every 10 s at 1.05) merged over `style.yaml` by `config.load_style(path, mood)`; unknown keys and moods are plain errors. `--mood` on `run`/`rerun`; `Job.mood` is kept for reruns and shown by `status`. Same speech clip: crisp 11.1 s, 5 cuts, 8 captions, 2 zooms; calm 12.1 s, 1 cut, 5 captions, 1 zoom.
 - Real-model check (2026-12-15): 4 SAIA models on 4 espeak clips (EN, DE, hard EN 74 s, hard DE 56 s), Whisper `small`. Kept `deepseek-v4.1-flash-1017` (valid JSON 10/10, 4–19 s, picks the result sentence as hook); Qwen models were slow or timed out (MEMO). End to end with the real key: hard EN -> 48.1 s Reel that opens with "After three months... I passed the B2 exam", tangents and outro cut, captions in sync (frames checked); hard DE -> 36 s preview opening with "weniger Planen hat mich produktiver gemacht".
 - Whisper echo fix (116 fast + 3 slow tests): `transcribe.merge_echoes` joins a low-confidence word that repeats the end of the touching word before it ("textbook." + "book.") into that word. Hard EN rerun: the Reel now says "No textbook." in full.
+- M6a Watch folder (124 fast + 3 slow tests; SPEC criteria 11–13): `reelbox watch <folder> [--once] [--preview]`, global `--mood/--style/--out-dir` apply. `watch.FolderWatcher` polls every `watch.poll_interval_s` (2 s), hands out a video once size + mtime stayed the same for `watch.settle_s` (5 s); top level only, hidden/empty/non-video skipped; each file once per session unless it changes. `cli.make_reel` is shared with `run`. Real check: a clip copied in 6 chunks over 6 s was taken only after it settled; an identical copy said "Already made"; Ctrl+C prints "Stopped watching.".
 
 ## Next step
 1. With the user's real recording: `reelbox run <clip>`; check the hook and `llm_pick.json`. Tune `plan.STORY_SYSTEM` only if picks are poor (offline, over several clips).
@@ -25,4 +26,4 @@ Max 40 lines. Update before each milestone commit and commit it with the code.
 ## Open questions
 - A 10–15 s face clip from the user to replace the synthetic face test.
 - Default branch is still `claude/optimistic-bell-wuzs0p`; user to rename it to `main` on GitHub.
-- Start M6 (watch folder, tuning harness, presets)? It is outside v1 in `docs/SPEC.md`.
+- Rest of M6 (tuning harness, more presets)? Still out of scope in `docs/SPEC.md`.

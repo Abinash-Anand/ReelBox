@@ -1,3 +1,5 @@
+import shutil
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -272,3 +274,88 @@ def test_unknown_mood_stops_before_any_job(
     err = capsys.readouterr().err
     assert "no mood called 'loud'" in err and "calm, crisp" in err
     assert list_jobs(tmp_path / "jobs") == []
+
+
+class FakeTime:
+    """Clock and sleep for `watch`: sleeping moves the clock; `on_sleep` acts between polls."""
+
+    def __init__(self, on_sleep: list[Callable[[], None] | None] | None = None) -> None:
+        self.now = 0.0
+        self.sleeps = 0
+        self.on_sleep = on_sleep or []
+
+    def clock(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps += 1
+        if self.sleeps > 50:
+            raise AssertionError("watch never stopped")
+        self.now += seconds
+        if self.on_sleep:
+            action = self.on_sleep.pop(0)
+            if action is not None:
+                action()
+
+
+@pytest.fixture
+def fake_time(monkeypatch: pytest.MonkeyPatch) -> FakeTime:
+    fake = FakeTime()
+    monkeypatch.setattr(cli, "_clock", fake.clock)
+    monkeypatch.setattr(cli, "_sleep", fake.sleep)
+    return fake
+
+
+def test_watch_once_makes_reels_and_reports_failures(
+    clips: dict[str, Path], tmp_path: Path, fake_time: FakeTime,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    for name in ["ok", "silent", "not_video"]:
+        shutil.copy(clips[name], inbox / clips[name].name)
+    (inbox / "readme.txt").write_text("not a recording")
+    assert _run(tmp_path, "watch", str(inbox), "--once") == 1
+    jobs = {j.source_name: j for j in list_jobs(tmp_path / "jobs")}
+    assert set(jobs) == {"talk", "silent", "notes"}
+    assert jobs["talk"].status is JobStatus.DONE
+    assert (tmp_path / "out" / "talk_v1.mp4").is_file()
+    assert jobs["silent"].status is JobStatus.NEEDS_ATTENTION
+    assert jobs["notes"].status is JobStatus.NEEDS_ATTENTION
+    out = capsys.readouterr().out
+    assert "Finished: 1 ok, 2 need attention." in out
+    assert fake_time.now >= 5  # waited for the files to settle (watch.settle_s)
+
+    # A second session skips what is made and does not make it again.
+    (inbox / "silent.mp4").unlink()
+    (inbox / "notes.mp4").unlink()
+    assert _run(tmp_path, "watch", str(inbox), "--once") == 0
+    out = capsys.readouterr().out
+    assert "Already made: talk" in out and "--new-version" not in out
+    assert len(list_jobs(tmp_path / "jobs")) == 3
+
+
+def test_watch_picks_up_a_new_recording_and_stops_on_ctrl_c(
+    clips: dict[str, Path], tmp_path: Path, fake_time: FakeTime,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+
+    def drop() -> None:
+        shutil.copy(clips["ok"], inbox / "talk.mp4")
+
+    def stop() -> None:
+        raise KeyboardInterrupt
+
+    fake_time.on_sleep = [drop, None, None, None, None, stop]
+    assert _run(tmp_path, "--mood", "calm", "watch", str(inbox)) == 0
+    [job] = list_jobs(tmp_path / "jobs")
+    assert job.status is JobStatus.DONE and job.mood == "calm"
+    out = capsys.readouterr().out
+    assert "Watching" in out and out.count("New job") == 1 and "Stopped watching." in out
+
+
+def test_watch_needs_a_folder(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _run(tmp_path, "watch", str(tmp_path / "missing")) == 1
+    assert "isn't a folder" in capsys.readouterr().err

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import sys
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +29,7 @@ from reelbox.contracts import (
 from reelbox.llm import LLMClient, LLMError
 from reelbox.stages import frame, ingest, plan, render, transcribe
 from reelbox.store import job_dir, list_jobs, load_artifact, load_job, save_artifact, save_job
+from reelbox.watch import FolderWatcher
 
 DEFAULT_JOBS_DIR = Path("jobs")
 DEFAULT_OUT_DIR = Path("out")
@@ -245,11 +247,13 @@ def _context(args: argparse.Namespace, mood: str | None) -> StageContext:
     )
 
 
-def cmd_run(args: argparse.Namespace) -> int:
+def make_reel(video: Path, args: argparse.Namespace, new_version: bool = False,
+              watching: bool = False) -> int:
+    """Make (or finish) the Reel for one recording. Shared by `run` and `watch`."""
     jobs_root: Path = args.jobs_dir
     try:
         ctx = _context(args, args.mood)
-        result = ingest.create_job(Path(args.video), jobs_root, new_version=args.new_version)
+        result = ingest.create_job(video, jobs_root, new_version=new_version)
         if result.resumed and args.mood is None and result.job.mood:
             ctx = _context(args, result.job.mood)  # an unfinished job keeps its mood
     except StageError as err:
@@ -266,6 +270,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     if done is not None:
         print(f"Already made: {done.source_name} is job {done.id} (version {done.version}"
               + (f", mood {done.mood}" if done.mood else "") + ").")
+        if watching:
+            return 0
         print("  To make another version on purpose: reelbox run --new-version <video>")
         if args.mood and args.mood != done.mood:
             print(f"  For the {args.mood} mood: "
@@ -277,6 +283,51 @@ def cmd_run(args: argparse.Namespace) -> int:
     else:
         print(f"New job {result.job.id} for {result.job.source_name}.")
     return _report(run_pipeline(result.job, ctx))
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    return make_reel(Path(args.video), args, new_version=args.new_version)
+
+
+# Replaced in tests, so a watch session needs no real waiting.
+_clock: Callable[[], float] = time.monotonic
+_sleep: Callable[[float], None] = time.sleep
+
+
+def cmd_watch(args: argparse.Namespace) -> int:
+    folder: Path = args.folder
+    if not folder.is_dir():
+        print(f"Can't watch {folder}: it isn't a folder.", file=sys.stderr)
+        return 1
+    try:
+        settings = load_style(args.style, args.mood).watch
+    except StageError as err:
+        print(f"Can't start: {err}", file=sys.stderr)
+        return 1
+    watcher = FolderWatcher(folder, settings.settle_s, clock=_clock)
+    if args.once:
+        print(f"Making Reels from the recordings in {folder}.")
+    else:
+        print(f"Watching {folder} for new recordings. Stop with Ctrl+C.")
+    made = failed = 0
+    try:
+        while True:
+            for video in watcher.poll():
+                print(f"\n{video.name}:")
+                try:
+                    code = make_reel(video, args, watching=True)
+                except Exception as err:  # the job is saved as needs_attention; keep watching
+                    print(f"  Failed unexpectedly: {err!r}. See: reelbox status")
+                    code = 1
+                made, failed = (made + 1, failed) if code == 0 else (made, failed + 1)
+            if args.once and not watcher.settling:
+                break
+            _sleep(settings.poll_interval_s)
+    except KeyboardInterrupt:
+        print("\nStopped watching.")
+        return 0
+    print(f"\nFinished: {made} ok, {failed} need attention.")
+    return 1 if failed else 0
 
 
 def cmd_rerun(args: argparse.Namespace) -> int:
@@ -351,6 +402,16 @@ def build_parser() -> argparse.ArgumentParser:
     rerun.add_argument("--refresh-llm", action="store_true",
                        help="ask the model again instead of reusing its saved answer")
     rerun.set_defaults(func=cmd_rerun)
+
+    watch = sub.add_parser("watch", help="make a Reel from each new recording in a folder")
+    watch.add_argument("folder", type=Path)
+    watch.add_argument("--once", action="store_true",
+                       help="handle the recordings there now, then stop")
+    watch.add_argument("--preview", action="store_true",
+                       help="fast low-resolution renders into the job folders")
+    watch.add_argument("--refresh-llm", action="store_true",
+                       help="ask the model again instead of reusing its saved answers")
+    watch.set_defaults(func=cmd_watch)
 
     status = sub.add_parser("status", help="list jobs and their status")
     status.add_argument("job_id", nargs="?")
