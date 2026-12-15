@@ -118,7 +118,7 @@ def cut_times(segments: list[Segment], shift: list[float] | None = None) -> list
     """Output seconds of every cut between segments (a crossfade's start)."""
     times, total = [], 0.0
     for i, seg in enumerate(segments[:-1]):
-        total += seg.duration - (shift[i + 1] if shift else 0.0)
+        total += seg.played - (shift[i + 1] if shift else 0.0)
         times.append(total)
     return times
 
@@ -343,13 +343,13 @@ def evaluate(job: Job, job_dir: Path, style: Style, label: str) -> EvalReport:
     hard["length_matches_plan"] = abs(info.duration_s - length) <= 0.1
     metrics["length_s"] = round(length, 2)
     metrics["length_share"] = round(length / style.pacing.max_length_s, 3)
-    metrics["shortest_segment_s"] = round(min(s.duration for s in segments), 2)
+    metrics["shortest_segment_s"] = round(min(s.played for s in segments), 2)
     metrics["cuts_per_min"] = round(len(cuts) / length * 60, 2)
     zooms = sum(len(f.zooms) for f in files.framing.clips)
     metrics["zooms_per_min"] = round(zooms / length * 60, 2)
     metrics["transitions"] = sum(1 for d in shift if d > 0)
     metrics["accents_per_min"] = round(len(accents) / length * 60, 2)
-    scenes = [s.duration for s in segments if s.kind == "scene"]
+    scenes = [s.played for s in segments if s.kind == "scene"]
     if scenes:
         metrics["scene_shortest_s"] = round(min(scenes), 2)
         metrics["scene_longest_s"] = round(max(scenes), 2)

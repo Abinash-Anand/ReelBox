@@ -551,3 +551,15 @@ def test_last_caption_holds_into_the_pause_after_it() -> None:
     early = words[2].model_copy(update={"start": 18.62})
     soon = t.model_copy(update={"words": [*words[:2], early]})
     assert hold_short_captions(plan, soon, [(0.0, 30.0)], 0.7).segments[0].end == 18.62
+
+
+def test_a_slowed_scene_stays_within_scene_max_as_played() -> None:
+    t = _two_talks()
+    scenes = find_scenes(t, TALK_BOUNDS, PACING, speeds={1: 0.5})
+    assert len(scenes) == 1 and scenes[0].speed == 0.5
+    assert scenes[0].played == pytest.approx(PACING.scene_max_s)
+    assert scenes[0].duration == pytest.approx(PACING.scene_max_s / 2)
+    short = PACING.model_copy(update={"max_length_s": 6.0})
+    result = with_scenes(None, scenes, TALK_BOUNDS, make([], duration=38.0), short)
+    assert output_duration(result.plan.segments) == pytest.approx(6.0)
+    assert result.plan.segments[0].speed == 0.5  # shrinking keeps the slow motion

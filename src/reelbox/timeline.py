@@ -15,7 +15,7 @@ def _offsets(segments: Sequence[Segment], overlaps: Sequence[float] | None) -> l
     for i, seg in enumerate(segments):
         total -= overlaps[i] if overlaps else 0.0
         offsets.append(total)
-        total += seg.duration
+        total += seg.played
     return offsets
 
 
@@ -33,15 +33,15 @@ def to_output(
     for crossfades.
     """
     offsets = _offsets(segments, overlaps)
-    inside = [off + (t - seg.start) for seg, off in zip(segments, offsets, strict=True)
+    inside = [off + (t - seg.start) / seg.speed for seg, off in zip(segments, offsets, strict=True)
               if seg.start <= t <= seg.end]
     if not_before is not None:
         for value in inside:
             if value >= not_before - 1e-9:
                 return value
         # Just past a segment's end (e.g. after cuts are snapped to frames): its end.
-        ends = [off + seg.duration for seg, off in zip(segments, offsets, strict=True)
-                if seg.end <= t and off + seg.duration >= not_before - 1e-9]
+        ends = [off + seg.played for seg, off in zip(segments, offsets, strict=True)
+                if seg.end <= t and off + seg.played >= not_before - 1e-9]
         if ends:
             return min(ends)
     if inside:
@@ -52,13 +52,13 @@ def to_output(
     if not segments:
         return 0.0
     last = max(range(len(segments)), key=lambda i: segments[i].end)
-    return offsets[last] + segments[last].duration
+    return offsets[last] + segments[last].played
 
 
 def output_duration(
     segments: Sequence[Segment], overlaps: Sequence[float] | None = None
 ) -> float:
-    return sum(s.duration for s in segments) - (sum(overlaps) if overlaps else 0.0)
+    return sum(s.played for s in segments) - (sum(overlaps) if overlaps else 0.0)
 
 
 def to_source(
@@ -67,8 +67,8 @@ def to_source(
     """Source time shown at output time t_out (the inverse of to_output). Inside a crossfade
     the outgoing segment counts."""
     for seg, off in zip(segments, _offsets(segments, overlaps), strict=True):
-        if t_out < off + seg.duration:  # a cut point shows the next segment
-            return seg.start + max(0.0, t_out - off)
+        if t_out < off + seg.played:  # a cut point shows the next segment
+            return seg.start + max(0.0, t_out - off) * seg.speed
     return segments[-1].end if segments else t_out
 
 
@@ -149,7 +149,7 @@ def overlaps(
     out = [0.0] * len(segments)
     starts = piece_starts(segments, bounds)
     ends = starts[1:] + [len(segments)]
-    lengths = {s: sum(seg.duration for seg in segments[s:e])
+    lengths = {s: sum(seg.played for seg in segments[s:e])
                for s, e in zip(starts, ends, strict=True)}
     frame = 1 / fps if fps else 0.0
     for tr in transitions:

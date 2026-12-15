@@ -444,7 +444,7 @@ def match_levels(pieces: list[media.Piece], speech: list[bool], workdir: Path,
     at most `render.level_match_max_db`. Scenery, silent and short pieces get 0."""
     levels: list[float | None] = []
     for piece, spoken in zip(pieces, speech, strict=True):
-        length = sum(e - s for s, e in piece.segments)
+        length = sum(e - s for s, e in piece.segments) / piece.speed
         if not spoken or not piece.has_audio or length < LEVEL_MIN_PIECE_S:
             levels.append(None)
             continue
@@ -649,6 +649,10 @@ def render(
             (job_dir / commands_file).write_text(commands, encoding="utf-8")
         offset = bounds[k][0]
         assert clip.media is not None
+        speeds = {s.speed for s in piece_segments}
+        if len(speeds) > 1:  # the plan slows whole speechless clips only
+            raise StageError("A piece mixes slow motion and normal speed.",
+                             "Run: reelbox rerun <job> --from plan")
         pieces.append(media.Piece(
             path=Path(clip.path),
             has_audio=clip.media.has_audio,
@@ -660,6 +664,7 @@ def render(
             zoom_anchor_y=clip_framing.face_target_y if clip_framing.path else 0.5,
             overlap=shift[starts[n]],
             transition=XFADE[kinds.get(starts[n], "crossfade")],
+            speed=speeds.pop(),
         ))
         speech_pieces.append(any(s.kind == "speech" for s in piece_segments))
     if preview:

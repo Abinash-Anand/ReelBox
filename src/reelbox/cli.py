@@ -21,6 +21,7 @@ from reelbox.contracts import (
     Job,
     JobFraming,
     JobStatus,
+    OutputFormat,
     PacingStyle,
     Shots,
     StageError,
@@ -137,7 +138,7 @@ def _stage_plan(job: Job, ctx: StageContext) -> list[str]:
             make_vision(ctx.style) if ctx.style.shots.vision else None, ctx.refresh_llm)
         save_artifact(folder, shots.SHOTS_FILE, seen)
     scenes = plan.find_scenes(transcript, bounds, ctx.style.pacing, seen,
-                              ctx.style.shots.center_weight)
+                              ctx.style.shots.center_weight, _slow_clips(job, ctx))
     pacing = plan.speech_pacing(ctx.style.pacing, scenes)  # leaves the scenes their minimum
     speech: plan.PlanResult | None = None
     looks = shots.looks_by_clip(seen)
@@ -158,7 +159,7 @@ def _stage_plan(job: Job, ctx: StageContext) -> list[str]:
                                         ctx.style.captions.min_duration_s)
         edit = plan.with_look(held, bounds, ctx.style.transitions, ctx.style.graphics,
                               ctx.style.captions.min_duration_s)
-        planned = sum(s.duration for s in edit.segments)
+        planned = sum(s.played for s in edit.segments)
         played = output_duration(edit.segments,
                                  overlaps(edit.segments, edit.transitions, bounds))
         if planned < budget - LENGTH_SLACK_S or played >= target - LENGTH_SLACK_S:
@@ -234,17 +235,34 @@ def output_path(job: Job, ctx: StageContext) -> Path:
     return ctx.out_dir / f"{job.source_name}_v{job.version}.mp4"
 
 
+def _job_format(job: Job, ctx: StageContext) -> tuple[OutputFormat, list[str]]:
+    """The size and rate this run renders at: asked for now, else kept by the job."""
+    kept = job.output_format
+    return render.output_format(
+        ctx.style, job.media,
+        ctx.resolution or (kept.resolution if kept else None),
+        ctx.fps or (f"{kept.fps:g}" if kept else None),
+    )
+
+
+def _slow_clips(job: Job, ctx: StageContext) -> dict[int, float]:
+    """Clips whose scenery may play at `motion.scene_speed`: those with the frames for it
+    (a 60 fps clip in a 30 fps Reel at half speed), so slow motion never repeats frames."""
+    motion = ctx.style.motion
+    if motion.scene_speed >= 1.0:
+        return {}
+    fps = _job_format(job, ctx)[0].fps
+    return {k: motion.scene_speed for k, clip in enumerate(job.sources)
+            if clip.media is not None and render.snap_fps(clip.media.fps, ctx.style)
+            * motion.scene_speed >= fps * motion.slow_min_frame_share}
+
+
 def _stage_render(job: Job, ctx: StageContext) -> list[str]:
     _ensure_media(job)
     folder = ctx.folder(job)
     edit = _load(folder, plan.PLAN_FILE, EditPlan, "plan")
     framing = _load(folder, frame.FRAMING_FILE, JobFraming, "frame")
-    kept = job.output_format
-    fmt, notes = render.output_format(
-        ctx.style, job.media,
-        ctx.resolution or (kept.resolution if kept else None),
-        ctx.fps or (f"{kept.fps:g}" if kept else None),
-    )
+    fmt, notes = _job_format(job, ctx)
     if not ctx.preview:
         job.output_format = fmt
     result = render.render(

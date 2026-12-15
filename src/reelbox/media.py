@@ -249,6 +249,7 @@ class Cut:
     end: float
     overlap: float = 0.0  # seconds this cut crossfades with the one before it
     gain_db: float = 0.0  # level matching between pieces, before the Reel is levelled
+    speed: float = 1.0  # below 1: slowed with the picture (atempo keeps the pitch)
 
 
 def _audio_inputs(cuts: list[Cut], first_index: int) -> tuple[list[str], list[int | None]]:
@@ -327,7 +328,7 @@ def _join_audio(cuts: list[Cut], index: list[int | None], fade_s: float, end: st
         outs = "".join(f"[in{i}_{j}]" for j in range(n))
         parts.append(f"[{i}:a]asplit={n}{outs}" if n > 1 else f"[{i}:a]anull{outs}")
     for j, (cut, i) in enumerate(zip(cuts, index, strict=True)):
-        length = cut.end - cut.start
+        length = (cut.end - cut.start) / cut.speed  # as played
         fade = min(fade_s, length / 4)
         # afade reads d=0 as "unset" and fades over 44100 samples instead: leave it out.
         fades = (
@@ -340,7 +341,8 @@ def _join_audio(cuts: list[Cut], index: list[int | None], fade_s: float, end: st
         else:
             n = taken.get(i, 0)
             taken[i] = n + 1
-            src = f"[in{i}_{n}]atrim=start={cut.start:.6f}:end={cut.end:.6f}"
+            src = f"[in{i}_{n}]atrim=start={cut.start:.6f}:end={cut.end:.6f}" + (
+                f",asetpts=PTS-STARTPTS,atempo={cut.speed:.4f}" if cut.speed < 1 else "")
         gain = f",volume={cut.gain_db:.2f}dB" if abs(cut.gain_db) >= 0.01 else ""
         parts.append(
             f"{src},asetpts=PTS-STARTPTS,aresample=48000,"
@@ -482,11 +484,13 @@ class Piece:
     overlap: float = 0.0  # seconds this piece overlaps the one before it (a transition)
     transition: str = "fade"  # ffmpeg xfade name for that overlap: fade, or fadeblack (a dip)
     gain_db: float = 0.0  # level matching: this piece's audio is raised or lowered by this
+    speed: float = 1.0  # below 1: slow motion (frames taken at rate / speed, played at rate)
 
 
 def piece_cuts(pieces: list[Piece]) -> list[Cut]:
     """The audio of the pieces, in output order."""
-    return [Cut(p.path if p.has_audio else None, s, e, p.overlap if j == 0 else 0.0, p.gain_db)
+    return [Cut(p.path if p.has_audio else None, s, e, p.overlap if j == 0 else 0.0, p.gain_db,
+                p.speed)
             for p in pieces for j, (s, e) in enumerate(p.segments)]
 
 
@@ -498,12 +502,12 @@ def _join_video(chains: list[str], pieces: list[Piece], rate: str) -> str:
         ) + f"concat=n={len(chains)}:v=1:a=0[vj];\n"
     # xfade needs one frame rate and time base on both sides
     parts = [f"{c},fps={rate}[v{k}]" for k, c in enumerate(chains)]
-    length = sum(e - s for s, e in pieces[0].segments)
+    length = sum(e - s for s, e in pieces[0].segments) / pieces[0].speed
     last = "[v0]"
     for k in range(1, len(pieces)):
         out = "[vj]" if k == len(pieces) - 1 else f"[j{k}]"
         piece = pieces[k]
-        here = sum(e - s for s, e in piece.segments)
+        here = sum(e - s for s, e in piece.segments) / piece.speed
         if piece.overlap > 0:
             parts.append(f"{last}[v{k}]xfade=transition={piece.transition}"
                          f":duration={piece.overlap:.6f}:offset={length - piece.overlap:.6f}{out}")
@@ -536,16 +540,17 @@ def render_reel(
     of its clip; the pieces are joined in order.
     """
     rate = frame_rate(fps)
-    half = 0.5 / fps
     inputs: list[str] = []
     chains = []
     for k, piece in enumerate(pieces):
         last = max(e for _, e in piece.segments)
         inputs += ["-t", f"{last + 1.0:.3f}", "-i", str(piece.path.resolve())]
+        half = 0.5 * piece.speed / fps  # half a frame of what is taken
         select = "+".join(f"between(t,{s - half:.6f},{e - half:.6f})" for s, e in piece.segments)
+        take = rate if piece.speed >= 1 else f"{fps / piece.speed:.6f}"
         x, y, w, h = piece.crop
         chains.append(
-            f"[{k}:v]fps={rate},select='{select}',setpts=N/(({rate})*TB),"
+            f"[{k}:v]fps={take},select='{select}',setpts=N/(({rate})*TB),"
             + (f"sendcmd=f={piece.crop_commands_file}," if piece.crop_commands_file else "")
             + f"{piece.crop_name}=w={w}:h={h}:x={x}:y={y},"
             + (

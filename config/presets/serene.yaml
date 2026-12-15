@@ -21,6 +21,7 @@ motion:
   drift_scale_min: 1.02
   drift_scale_max: 1.05
   drift_speed: 0.006
+  scene_speed: 0.5          # high-frame-rate scenery plays at half speed: real slow motion
 
 transitions:
   kind: crossfade

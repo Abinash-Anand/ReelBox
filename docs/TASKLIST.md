@@ -94,7 +94,7 @@ video, audio models); the laptop (RTX 3050 Ti 4 GB, 16 GB RAM) does only what GW
 ## Phase 13: B-roll and effects
 - [ ] B-roll from the user's photo/clip folder, matched to what is said.
 - [ ] Text behind the subject (person cut-out).
-- [ ] Speed ramps and slow motion on scenery.
+- [x] Slow motion on scenery (`motion.scene_speed`, serene 0.5): `Segment.speed`, timeline counts played length, render takes frames at rate/speed (real frames only: needs a 60 fps clip in a 30 fps Reel) and `atempo` on the sound. Stuttgart c3 (60 fps bridge) 2.1 s -> 4.2 s slowed; scenes no longer squeezed under 3 s. Speed ramps (gradual change) not built: constant speed per scene keeps the time mapping linear.
 
 ## Phase 14: The laptop
 - [ ] Run on the RTX 3050 Ti: NVENC encoding and GPU work for what stays local; measure speed.

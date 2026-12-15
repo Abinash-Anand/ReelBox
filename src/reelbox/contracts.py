@@ -300,6 +300,12 @@ class FramingStyle(BaseModel):
 class MotionStyle(BaseModel):
     """Camera moves on top of the framing: punch-ins at sentences, slow drifts."""
 
+    # Slow motion on scenery from speechless clips: their scene plays at this speed (1 = off)
+    # when the clip has at least this share of the frames it needs (snapped source fps x
+    # speed against the Reel's fps), so frames are never repeated.
+    scene_speed: float = Field(default=1.0, ge=0.25, le=1)
+    slow_min_frame_share: float = Field(default=0.95, gt=0, le=1)
+
     # Punch-in at a new sentence: zoom_scale_min, or zoom_scale_max on a key point (the hook,
     # a question, an exclamation, a number). 1.0 for both turns zooms off.
     zoom_scale_min: float = Field(ge=1)
@@ -491,6 +497,7 @@ class Segment(BaseModel):
     start: float = Field(ge=0)
     end: float = Field(ge=0)
     kind: Literal["speech", "scene"] = "speech"  # scenes are speechless picture, cut at ends only
+    speed: float = Field(default=1.0, gt=0, le=1)  # below 1: slow motion (scenes only)
 
     @model_validator(mode="after")
     def _positive(self) -> Segment:
@@ -500,7 +507,13 @@ class Segment(BaseModel):
 
     @property
     def duration(self) -> float:
+        """Source seconds."""
         return self.end - self.start
+
+    @property
+    def played(self) -> float:
+        """Seconds it takes in the Reel (longer when slowed)."""
+        return (self.end - self.start) / self.speed
 
 
 class CaptionChunk(BaseModel):
@@ -565,7 +578,7 @@ class EditPlan(BaseModel):
 
     @property
     def duration(self) -> float:
-        return sum(s.duration for s in self.segments)
+        return sum(s.played for s in self.segments)
 
 
 class StoryPick(BaseModel):

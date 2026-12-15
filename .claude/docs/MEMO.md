@@ -61,6 +61,7 @@ Add an entry only after it has been run and seen to work. Format: `[area] sympto
 - [vision] GWDG gemma gave every still of one clip the same score (6,6,6...) -> it can rank clips, not moments -> one look per clip; moments chosen by local camera shake.
 - [eval] face_in_frame failed on a visible stage face (score 0.64-0.77, just under 0.7) and flipped with frame size -> YuNet is scale-sensitive on small faces -> check ¼/½/¾ of each piece at full and half width.
 - [grade] serene at 5600 K + vignette 0.55 turned blue sky grey -> too warm -> 5800 K, vignette 0.45.
+- [tests] grab_frame seeks to 1/30 s steps landed on the same frame twice and looked like repeats -> seeking is not frame-exact -> count repeats with ffmpeg framemd5 instead.
 - [transitions] xfade zoomin at 0.12 s (shortened to keep captions readable) jumps instead of zooming -> playful uses whip (smoothleft); zoom needs >= 0.3 s.
 
 ## Tuning log
@@ -84,3 +85,4 @@ Add an entry only after it has been run and seen to work. Format: `[area] sympto
 | 2026-12-15 | p11: grade per mood | none -> serene 5800 K, vignette 0.45 (5600 / 0.55 turned blue sky grey); crisp contrast 1.08 + sharpen 0.6 | Stuttgart 12/12, tune/held-out 13/13 / 13/13, SNR 23.2 / 36.6; frames: no halos | Yes |
 | 2026-12-15 | p11: playful transition | dip -> whip (zoom tried: 0.12 s zoomin jumps) | full talk 13/13, 29.8 s | Yes |
 | 2026-12-15 | p12: shots (shake window + GWDG look weights + clip notes) | off -> on | Stuttgart 12/12, sunset 6.6 -> 7.0 s, path 3.5 -> 3.0 s; talk 14/14 (28.9 s); tune/held-out 14/14 / 14/14; held-out 29.8 -> 25.2 s: the story model now drops the trailing fragment "they are open to Yeah." (better) | Yes |
+| 2026-12-15 | p13: serene `scene_speed` 0.5 + scenery-only floor at `scene_min_s` | off -> on | Stuttgart 20.0 s, 12/12; c3 slowed 4.2 s; shortest scene 1.2 -> 3.0 s, all 6 clips kept | Yes |

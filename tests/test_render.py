@@ -547,3 +547,28 @@ def test_speech_pieces_are_matched_to_their_median_level(
     capped = STYLE.model_copy(deep=True)
     capped.render.level_match_max_db = 2
     assert match_levels(pieces, [True, True, True], tmp_path, capped)[1] == 2.0
+
+
+def test_slow_motion_takes_every_source_frame_and_keeps_audio_in_step(
+    fast_clip: Path, tmp_path: Path
+) -> None:
+    framing = Framing(
+        source_width=320, source_height=180, crop=CropBox(x=110, y=0, width=100, height=180)
+    )
+    plan = EditPlan(segments=[Segment(start=0.5, end=2.0, kind="scene", speed=0.5)],
+                    captions=[])
+    style = FAST.model_copy(deep=True)
+    style.render.preview_max_fps = 30
+    result = render(tmp_path / "slow", fast_clip, plan, framing, style, tmp_path / "s.mp4",
+                    preview=True)
+    reel = Path(result.output.path)
+    info = media.probe(reel)
+    assert info.duration_s == pytest.approx(3.0, abs=0.07)  # 1.5 s at half speed
+    assert info.video_duration_s is not None and info.audio_duration_s is not None
+    assert abs(info.video_duration_s - info.audio_duration_s) <= 1 / 30 + 1e-3
+    hashes = subprocess.run(["ffmpeg", "-v", "error", "-i", str(reel), "-map", "0:v",
+                             "-f", "framemd5", "-"], capture_output=True, text=True, check=True)
+    md5 = [line.rsplit(",", 1)[-1].strip() for line in hashes.stdout.splitlines()
+           if line and not line.startswith("#")]
+    assert len(md5) == pytest.approx(90, abs=2)
+    assert all(a != b for a, b in zip(md5, md5[1:], strict=False))  # real frames, no repeats

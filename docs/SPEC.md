@@ -23,7 +23,7 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 - M6e Themes: moods `serene`, `crisp`, `calm`, `playful` drive pacing, motion, transitions and subtle graphics (`docs/features/themes.md`).
 
 ## Out of scope (ask before adding)
-- GUI or web UI, cloud hosting, uploading to Instagram, multi-camera sync, b-roll overlays, music, sound effects, colour grading.
+- GUI or web UI, cloud hosting, uploading to Instagram, multi-camera sync, music, sound effects. (Colour grading and b-roll moved in with the polishing phases in `docs/TASKLIST.md`.)
 
 ## Acceptance criteria
 1. `reelbox run clip.mp4` writes a 9:16 H.264/AAC file to `out/` (1080×1920 by default; see 15), and the job ends `done`.
@@ -50,6 +50,7 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 22. `--length <s>` (5–180) on run/rerun/watch sets the Reel's length limit as seen (transition overlaps counted); `--brief "..."` goes to the story model with the transcript. A job keeps both; `rerun --length 0` / `--brief ""` clear them.
 23. A mood's `grade:` colours the picture but never the captions or graphics; transitions `zoom`, `whip` and `blur` keep audio and captions in sync like crossfades; with speech, pieces of one Reel are brought within `render.level_match_max_db` of their median level.
 24. With `shots.enabled`, a speechless clip keeps its steadiest stretch (measured camera shake), GWDG's per-clip look score decides which scenes shorten or drop first, and its clip descriptions reach the story model; with no API key or a GWDG error the Reel is still made (equal weights, one warning). `reelbox eval` checks `face_in_frame` on Reels framed on a face.
+25. With `motion.scene_speed` below 1 (serene 0.5), a speechless clip with the frames for it (60 fps in a 30 fps Reel) plays in slow motion with no repeated frames, its sound slowed with it; captions, cuts and length limits count the slowed length. Scenes in a Reel without speech are never shortened below `scene_min_s`; the weakest is left out instead.
 
 ## Decisions
 | Decision | Why | Date |

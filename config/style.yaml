@@ -76,6 +76,8 @@ motion:
   drift_scale_min: 1.02
   drift_scale_max: 1.05
   drift_speed: 0.006      # scale change per second (1.02 -> 1.05 takes 5 s)
+  scene_speed: 1.0        # slow motion on speechless clips (0.5 = half speed); 1 = off
+  slow_min_frame_share: 0.95  # ...only when the clip has the frames (60 fps clip, 30 fps Reel)
 
 # Where the Reel jumps (another clip, or after a hook moved to the front).
 transitions:
