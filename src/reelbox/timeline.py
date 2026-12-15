@@ -21,11 +21,16 @@ def to_output(segments: Sequence[Segment], t: float, not_before: float | None = 
         total += seg.duration
     inside = [off + (t - seg.start) for seg, off in zip(segments, offsets, strict=True)
               if seg.start <= t <= seg.end]
+    if not_before is not None:
+        for value in inside:
+            if value >= not_before - 1e-9:
+                return value
+        # Just past a segment's end (e.g. after cuts are snapped to frames): its end.
+        ends = [off + seg.duration for seg, off in zip(segments, offsets, strict=True)
+                if seg.end <= t and off + seg.duration >= not_before - 1e-9]
+        if ends:
+            return min(ends)
     if inside:
-        if not_before is not None:
-            for value in inside:
-                if value >= not_before - 1e-9:
-                    return value
         return inside[0]
     later = [(seg.start, off) for seg, off in zip(segments, offsets, strict=True) if seg.start > t]
     if later:  # in a gap: where the next kept source moment plays

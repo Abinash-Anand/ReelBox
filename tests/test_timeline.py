@@ -1,3 +1,5 @@
+import pytest
+
 from reelbox.contracts import Segment
 from reelbox.timeline import output_duration, to_output, to_source
 
@@ -30,3 +32,9 @@ def test_shared_cut_respects_not_before() -> None:
     joined = [Segment(start=4.0, end=6.0), Segment(start=1.0, end=4.0)]
     assert to_output(joined, 4.0) == 0.0
     assert to_output(joined, 4.0, not_before=2.0) == 5.0
+
+
+def test_end_just_past_a_snapped_cut_stays_after_its_start() -> None:
+    # the story was snapped to end at 3.97 s; a caption ends at 4.0 s, inside the hook
+    joined = [Segment(start=4.0, end=6.0), Segment(start=1.0, end=3.97)]
+    assert to_output(joined, 4.0, not_before=2.5) == pytest.approx(4.97)
