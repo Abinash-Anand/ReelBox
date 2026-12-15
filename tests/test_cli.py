@@ -57,16 +57,28 @@ def test_second_run_reports_duplicate_and_new_version_makes_v2(
 def test_unusable_clip_needs_attention_then_rerun_works(
     clips: dict[str, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert _run(tmp_path, "run", str(clips["silent"])) == 1
+    assert _run(tmp_path, "run", str(clips["short"])) == 1
     [job] = list_jobs(tmp_path / "jobs")
-    assert job.status is JobStatus.NEEDS_ATTENTION and "no audio" in job.message
+    assert job.status is JobStatus.NEEDS_ATTENTION and "only 2.0 s long" in job.message
     out = capsys.readouterr().out
     assert "Needs attention" in out and f"reelbox rerun {job.id}" in out
 
     # Running the same file again resumes the unfinished job instead of making a new one.
-    assert _run(tmp_path, "run", str(clips["silent"])) == 1
+    assert _run(tmp_path, "run", str(clips["short"])) == 1
     assert "Picking up unfinished job" in capsys.readouterr().out
     assert len(list_jobs(tmp_path / "jobs")) == 1
+
+
+def test_clip_without_sound_is_kept_as_a_scene(
+    clips: dict[str, Path], tmp_path: Path, fake_whisper: FakeTranscriber
+) -> None:
+    fake_whisper.words = []
+    assert _run(tmp_path, "run", str(clips["silent"])) == 0
+    [job] = list_jobs(tmp_path / "jobs")
+    plan = _plan(tmp_path, job.id)
+    assert [s.kind for s in plan.segments] == ["scene"] and plan.captions == []
+    assert any("no sound" in w for w in job.warnings)
+    assert job.output is not None and job.output.duration_s == pytest.approx(6.0, abs=0.1)
 
 
 def test_rerun_from_stage_and_unknown_job(
@@ -101,13 +113,19 @@ def test_status_lists_jobs(
     assert "needs_attention" in out and "only" in out
 
 
-def test_no_speech_needs_attention(
-    clips: dict[str, Path], tmp_path: Path, fake_whisper: FakeTranscriber
+def test_no_speech_makes_a_picture_only_reel_without_asking_the_model(
+    clips: dict[str, Path], tmp_path: Path, fake_whisper: FakeTranscriber,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fake_whisper.words = []
-    assert _run(tmp_path, "run", str(clips["ok"])) == 1
+    llm = FakeLLM()  # any call fails: nothing may be sent
+    monkeypatch.setattr(cli, "make_llm", lambda style: llm)
+    assert _run(tmp_path, "run", str(clips["ok"])) == 0
     [job] = list_jobs(tmp_path / "jobs")
-    assert job.status is JobStatus.NEEDS_ATTENTION and "No speech found" in job.message
+    assert job.status is JobStatus.DONE and llm.calls == 0
+    assert any("No speech found" in w for w in job.warnings)
+    plan = _plan(tmp_path, job.id)
+    assert [s.kind for s in plan.segments] == ["scene"] and plan.source == "rules"
 
 
 def test_language_warning_is_shown_once_after_rerun(
@@ -312,27 +330,27 @@ def test_watch_once_makes_reels_and_reports_failures(
 ) -> None:
     inbox = tmp_path / "inbox"
     inbox.mkdir()
-    for name in ["ok", "silent", "not_video"]:
+    for name in ["ok", "short", "not_video"]:
         shutil.copy(clips[name], inbox / clips[name].name)
     (inbox / "readme.txt").write_text("not a recording")
     assert _run(tmp_path, "watch", str(inbox), "--once") == 1
     jobs = {j.source_name: j for j in list_jobs(tmp_path / "jobs")}
-    assert set(jobs) == {"talk", "silent", "notes"}
+    assert set(jobs) == {"talk", "short", "notes"}
     assert jobs["talk"].status is JobStatus.DONE
     assert (tmp_path / "out" / "talk_v1.mp4").is_file()
-    assert jobs["silent"].status is JobStatus.NEEDS_ATTENTION
+    assert jobs["short"].status is JobStatus.NEEDS_ATTENTION
     assert jobs["notes"].status is JobStatus.NEEDS_ATTENTION
     out = capsys.readouterr().out
     assert "Finished: 1 ok, 2 need attention." in out
     assert fake_time.now >= 5  # waited for the files to settle (watch.settle_s)
     # The finished recording moved to done/ and its job followed; failed ones stayed.
     assert sorted(p.name for p in inbox.iterdir()) == [
-        "done", "notes.mp4", "readme.txt", "silent.mp4"]
+        "done", "notes.mp4", "readme.txt", "short.mp4"]
     assert jobs["talk"].source_path == str((inbox / "done" / "talk.mp4").resolve())
     assert "Moved to done/talk.mp4" in out
 
     # A second session skips what is made; a re-dropped copy also goes to done/.
-    (inbox / "silent.mp4").unlink()
+    (inbox / "short.mp4").unlink()
     (inbox / "notes.mp4").unlink()
     shutil.copy(clips["ok"], inbox / "talk.mp4")
     assert _run(tmp_path, "watch", str(inbox), "--once") == 0
@@ -416,7 +434,7 @@ def test_eval_explains_unfinished_jobs_and_bad_arguments(
     assert _run(tmp_path, "eval") == 2
     assert _run(tmp_path, "eval", "nope") == 1
     assert "No job called nope" in capsys.readouterr().err
-    _run(tmp_path, "run", str(clips["silent"]))
+    _run(tmp_path, "run", str(clips["short"]))
     [job] = list_jobs(tmp_path / "jobs")
     assert _run(tmp_path, "eval", job.id) == 1
     assert "--from" in capsys.readouterr().err
@@ -498,3 +516,41 @@ def test_rerun_keeps_the_format_unless_a_flag_changes_it(
     assert not any("repeats frames" in w for w in job.warnings)
     assert _run(tmp_path, "rerun", job.id, "--resolution", "8k") == 1
     assert "no output size called '8k'" in capsys.readouterr().err
+
+
+def test_three_clips_make_one_reel_of_the_planned_length(
+    clips: dict[str, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run(tmp_path, "run", str(clips["ok"]), str(clips["other"]), str(clips["silent"])) == 0
+    [job] = list_jobs(tmp_path / "jobs")
+    assert job.source_name == "talk+2" and [c.name for c in job.sources] == [
+        "talk", "other", "silent"]
+    plan = _plan(tmp_path, job.id)
+    kinds = [s.kind for s in plan.segments]
+    assert kinds[0] == "speech" and kinds[-2:] == ["scene", "scene"]  # "Hello" is in clip 1
+    assert job.output is not None
+    planned = sum(s.duration for s in plan.segments)
+    assert job.output.duration_s == pytest.approx(planned, abs=0.1)
+    assert "Already made" not in capsys.readouterr().out
+    assert _run(tmp_path, "run", str(clips["ok"]), str(clips["other"]), str(clips["silent"])) == 0
+    assert "Already made: talk+2" in capsys.readouterr().out
+    assert _run(tmp_path, "rerun", job.id, "--from", "frame") == 0
+
+
+def test_watch_makes_one_reel_from_a_subfolder_and_moves_it_to_done(
+    clips: dict[str, Path], tmp_path: Path, fake_time: "FakeTime",
+) -> None:
+    inbox = tmp_path / "inbox"
+    walk = inbox / "winter-walk"
+    walk.mkdir(parents=True)
+    shutil.copy(clips["ok"], walk / "1-start.mp4")
+    shutil.copy(clips["silent"], walk / "2-trees.mp4")
+    assert _run(tmp_path, "watch", str(inbox), "--once") == 0
+    [job] = list_jobs(tmp_path / "jobs")
+    assert job.source_name == "winter-walk" and len(job.sources) == 2
+    assert (tmp_path / "out" / "winter-walk_v1.mp4").is_file()
+    assert sorted(p.name for p in inbox.iterdir()) == ["done"]
+    assert [c.path for c in job.sources] == [
+        str((inbox / "done" / "winter-walk" / name).resolve())
+        for name in ["1-start.mp4", "2-trees.mp4"]]
+    assert _run(tmp_path, "rerun", job.id, "--from", "render") == 0  # clips still found

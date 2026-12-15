@@ -4,7 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from reelbox.contracts import WatchStyle
-from reelbox.watch import FolderWatcher, move_to_done
+from reelbox.watch import FolderWatcher, move_to_done, videos_in
 
 
 class Clock:
@@ -62,11 +62,34 @@ def test_ignores_hidden_files_non_videos_folders_and_empty_files(tmp_path: Path)
     (tmp_path / ".talk.mp4").write_bytes(b"x")  # e.g. a hidden partial copy
     (tmp_path / "notes.txt").write_text("hi")
     (tmp_path / "talk.mp4.part").write_bytes(b"x")
-    (tmp_path / "sub.mp4").mkdir()
-    (tmp_path / "sub.mp4" / "inner.mp4").write_bytes(b"x")  # only the top level is watched
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "todo.txt").write_text("a folder without videos")
     (tmp_path / "empty.mp4").write_bytes(b"")  # a copy that has only just started
     assert watcher.poll() == []
     assert watcher.settling == [tmp_path / "empty.mp4"]
+
+
+def test_a_subfolder_of_clips_is_one_item_once_all_clips_settle(tmp_path: Path) -> None:
+    watcher, clock = _watcher(tmp_path, settle_s=5)
+    walk = tmp_path / "winter-walk"
+    walk.mkdir()
+    (walk / "a.mp4").write_bytes(b"x" * 10)
+    assert watcher.poll() == []
+    clock.now += 3
+    (walk / "b.mp4").write_bytes(b"y" * 10)  # still copying clips: starts settling again
+    assert watcher.poll() == []
+    clock.now += 4
+    assert watcher.poll() == []
+    clock.now += 2
+    assert watcher.poll() == [walk]
+    assert videos_in(walk) == [walk / "a.mp4", walk / "b.mp4"]
+
+
+def test_done_folder_is_not_watched(tmp_path: Path) -> None:
+    watcher = FolderWatcher(tmp_path, 0, clock=lambda: 0.0, skip=("done",))
+    (tmp_path / "done").mkdir()
+    (tmp_path / "done" / "old.mp4").write_bytes(b"x")
+    assert watcher.poll() == []
 
 
 def test_ready_files_come_in_name_order(tmp_path: Path) -> None:

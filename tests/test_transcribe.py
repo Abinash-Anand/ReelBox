@@ -33,10 +33,19 @@ def test_transcribe_writes_transcript_json(clips: dict[str, Path], tmp_path: Pat
     assert (tmp_path / "audio.wav").is_file()
 
 
-def test_no_speech_is_a_plain_error(clips: dict[str, Path], tmp_path: Path) -> None:
-    with pytest.raises(StageError, match="No speech found"):
-        transcribe(tmp_path, clips["ok"], STYLE, FakeTranscriber(words=[]))
-    assert not (tmp_path / "transcript.json").exists()
+def test_no_speech_is_a_warning_not_an_error(clips: dict[str, Path], tmp_path: Path) -> None:
+    result = transcribe(tmp_path, clips["ok"], STYLE, FakeTranscriber(words=[]))
+    assert result.transcript.words == []
+    assert result.warnings == ["No speech found, so the Reel is made from the picture only."]
+
+
+def test_joined_clips_give_one_audio_track_of_their_total_length(
+    clips: dict[str, Path], tmp_path: Path
+) -> None:
+    backend = FakeTranscriber()
+    joined = [(clips["ok"], 6.0, True), (clips["silent"], 6.0, False), (clips["short"], 2.0, True)]
+    result = transcribe(tmp_path, joined, STYLE, backend)
+    assert result.transcript.duration_s == pytest.approx(14.0, abs=0.01)
 
 
 def test_unexpected_language_warns(clips: dict[str, Path], tmp_path: Path) -> None:

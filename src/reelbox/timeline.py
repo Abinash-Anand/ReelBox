@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from reelbox.contracts import Segment
+from reelbox.contracts import Segment, SourceClip
 
 
 def to_output(segments: Sequence[Segment], t: float, not_before: float | None = None) -> float:
@@ -53,3 +53,53 @@ def to_source(segments: Sequence[Segment], t_out: float) -> float:
             return seg.start + max(0.0, t_out - offset)
         offset += seg.duration
     return segments[-1].end if segments else t_out
+
+
+# Joined source timeline: clip k covers bounds[k] = (start, end); start = the earlier clips' length.
+Bounds = Sequence[tuple[float, float]]
+_EDGE = 1e-6
+
+
+def clip_bounds(clips: Sequence[SourceClip]) -> list[tuple[float, float]]:
+    """(start, end) of each clip on the joined timeline, from ingest's media lengths."""
+    bounds, start = [], 0.0
+    for clip in clips:
+        length = clip.media.duration_s if clip.media else 0.0
+        bounds.append((start, start + length))
+        start += length
+    return bounds
+
+
+def clip_at(bounds: Bounds, t: float) -> int:
+    """Index of the clip playing at joined time t (a boundary belongs to the later clip)."""
+    for k, (_, end) in enumerate(bounds):
+        if t < end - _EDGE:
+            return k
+    return len(bounds) - 1
+
+
+def to_local(bounds: Bounds, t: float) -> tuple[int, float]:
+    """(clip index, seconds into that clip) for joined time t."""
+    k = clip_at(bounds, t)
+    return k, max(0.0, t - bounds[k][0])
+
+
+def to_joined(bounds: Bounds, k: int, local: float) -> float:
+    return bounds[k][0] + local
+
+
+def split_at_clips(segments: Sequence[Segment], bounds: Bounds,
+                   min_length: float = 0.0) -> list[Segment]:
+    """Cut segments that run across a clip boundary into one piece per clip (order kept).
+    Pieces shorter than `min_length` are left out."""
+    out: list[Segment] = []
+    for seg in segments:
+        start = seg.start
+        for _, end in bounds:
+            if start < end - _EDGE < seg.end:
+                if end - start >= min_length:
+                    out.append(seg.model_copy(update={"start": start, "end": end}))
+                start = end
+        if seg.end - start >= max(min_length, _EDGE):
+            out.append(seg.model_copy(update={"start": start, "end": seg.end}))
+    return out

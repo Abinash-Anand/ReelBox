@@ -123,6 +123,36 @@ def extract_audio(source: Path, target: Path, sample_rate: int = SPEECH_SAMPLE_R
     return target
 
 
+def extract_joined_audio(
+    clips: list[tuple[Path, float, bool]], target: Path, sample_rate: int = SPEECH_SAMPLE_RATE
+) -> Path:
+    """Mono 16-bit WAV of the clips one after another: (path, length in s, has audio).
+    Each clip fills exactly its length; a clip without sound adds silence."""
+    if len(clips) == 1 and clips[0][2]:
+        return extract_audio(clips[0][0], target, sample_rate)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    inputs: list[str] = []
+    parts = []
+    for k, (path, length, has_audio) in enumerate(clips):
+        inputs += ["-i", str(path)]
+        src = f"[{k}:a]" if has_audio else f"anullsrc=r={sample_rate}:cl=mono,"
+        parts.append(
+            f"{src}aresample={sample_rate},aformat=sample_fmts=s16:channel_layouts=mono,"
+            f"apad=whole_dur={length:.6f},atrim=end={length:.6f},asetpts=PTS-STARTPTS[j{k}]"
+        )
+    graph = ";".join(parts) + ";" + "".join(f"[j{k}]" for k in range(len(clips))) \
+        + f"concat=n={len(clips)}:v=0:a=1[out]"
+    script = target.with_suffix(".filter")
+    script.write_text(graph, encoding="utf-8")
+    _run_ffmpeg(
+        [_require("ffmpeg"), "-hide_banner", "-loglevel", "error", "-y", *inputs,
+         *_graph_args(script), "-map", "[out]", "-ac", "1", "-ar", str(sample_rate),
+         "-c:a", "pcm_s16le", str(target)],
+        "Joining the clips' audio",
+    )
+    return target
+
+
 def load_pcm16(path: Path) -> tuple[NDArray[np.float32], int]:
     """Read a mono 16-bit WAV into float32 samples in [-1, 1] and its sample rate."""
     with wave.open(str(path), "rb") as wav:
@@ -146,6 +176,14 @@ class LoudnessStats:
     lra: float
     threshold: float
     offset: float
+
+
+# EBU R128's absolute gate: integrated loudness of pure silence reads as this.
+ABSOLUTE_GATE_LUFS = -70.0
+
+
+def is_silent(stats: LoudnessStats) -> bool:
+    return not stats.integrated > ABSOLUTE_GATE_LUFS + 0.5  # also catches -inf and nan
 
 
 def _ffmpeg_major() -> int:
@@ -194,45 +232,95 @@ def _parse_loudnorm(stderr: str) -> LoudnessStats:
     )
 
 
-def _audio_chain(segments: list[tuple[float, float]], fade_s: float) -> str:
-    """Cut the audio into segments with tiny fades and join them: label [ac]."""
-    n = len(segments)
-    if n > 1:
-        parts = [f"[0:a]asplit={n}" + "".join(f"[as{i}]" for i in range(n))]
-    else:
-        parts = ["[0:a]anull[as0]"]
-    for i, (start, end) in enumerate(segments):
-        fade = min(fade_s, (end - start) / 4)
-        out_start = max(end - start - fade, 0)
+@dataclass(frozen=True)
+class Cut:
+    """A piece of audio in output order: `path` from `start` to `end` (seconds in that file).
+    `path` None is silence of the same length (a clip without sound)."""
+
+    path: Path | None
+    start: float
+    end: float
+
+
+def _audio_inputs(cuts: list[Cut], first_index: int) -> tuple[list[str], list[int | None]]:
+    """ffmpeg input arguments for the files the cuts read, and each cut's input index."""
+    order: list[Path] = []
+    for cut in cuts:
+        if cut.path is not None and cut.path not in order:
+            order.append(cut.path)
+    args: list[str] = []
+    for path in order:  # stop decoding soon after the last moment each file needs
+        last = max(c.end for c in cuts if c.path == path)
+        args += ["-t", f"{last + 1.0:.3f}", "-i", str(path.resolve())]
+    index = [None if c.path is None else first_index + order.index(c.path) for c in cuts]
+    return args, index
+
+
+def _audio_chain(cuts: list[Cut], index: list[int | None], fade_s: float) -> str:
+    """Cut, fade and join the audio pieces (48 kHz stereo): label [ac]."""
+    parts: list[str] = []
+    uses: dict[int, int] = {}
+    for i in index:
+        if i is not None:
+            uses[i] = uses.get(i, 0) + 1
+    taken: dict[int, int] = {}
+    for i, n in uses.items():
+        outs = "".join(f"[in{i}_{j}]" for j in range(n))
+        parts.append(f"[{i}:a]asplit={n}{outs}" if n > 1 else f"[{i}:a]anull{outs}")
+    for j, (cut, i) in enumerate(zip(cuts, index, strict=True)):
+        length = cut.end - cut.start
+        fade = min(fade_s, length / 4)
         # afade reads d=0 as "unset" and fades over 44100 samples instead: leave it out.
         fades = (
-            f",afade=t=in:st=0:d={fade:.4f},afade=t=out:st={out_start:.6f}:d={fade:.4f}"
+            f",afade=t=in:st=0:d={fade:.4f},"
+            f"afade=t=out:st={max(length - fade, 0):.6f}:d={fade:.4f}"
             if fade >= 0.0001 else ""
         )
+        if i is None:
+            src = f"anullsrc=r=48000:cl=stereo,atrim=duration={length:.6f}"
+        else:
+            n = taken.get(i, 0)
+            taken[i] = n + 1
+            src = f"[in{i}_{n}]atrim=start={cut.start:.6f}:end={cut.end:.6f}"
         parts.append(
-            f"[as{i}]atrim=start={start:.6f}:end={end:.6f},asetpts=PTS-STARTPTS,"
-            f"aformat=sample_fmts=fltp:channel_layouts=stereo{fades}[a{i}]"
+            f"{src},asetpts=PTS-STARTPTS,aresample=48000,"
+            f"aformat=sample_fmts=fltp:channel_layouts=stereo{fades}[a{j}]"
         )
-    parts.append("".join(f"[a{i}]" for i in range(n)) + f"concat=n={n}:v=0:a=1[ac]")
+    parts.append("".join(f"[a{j}]" for j in range(len(cuts)))
+                 + f"concat=n={len(cuts)}:v=0:a=1[ac]")
     return ";\n".join(parts)
 
 
+def _loudnorm_args(target_i: float, target_tp: float, target_lra: float) -> str:
+    return f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}:print_format=json"
+
+
 def measure_loudness(
-    source: Path, workdir: Path, segments: list[tuple[float, float]] | None = None,
+    source: Path, workdir: Path,
     target_i: float = -14.0, target_tp: float = -1.0, target_lra: float = 11.0,
-    fade_s: float = 0.0,
 ) -> LoudnessStats:
-    """Loudness of the cut audio (or the whole file when segments is None). Pass the render's
-    `fade_s` so the measured audio is exactly the audio that gets levelled."""
-    if segments:
-        chain = _audio_chain(segments, fade_s) + ";\n[ac]"
-    else:
-        chain = "[0:a]"
-    graph = chain + f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}:print_format=json[out]"
+    """Loudness of a whole file's audio."""
+    graph = f"[0:a]{_loudnorm_args(target_i, target_tp, target_lra)}[out]"
+    return _measure(["-i", str(source)], graph, workdir)
+
+
+def measure_cuts(
+    cuts: list[Cut], workdir: Path, fade_s: float,
+    target_i: float = -14.0, target_tp: float = -1.0, target_lra: float = 11.0,
+) -> LoudnessStats:
+    """Loudness of the cut and joined audio. Pass the render's `fade_s` so the measured
+    audio is exactly the audio that gets levelled."""
+    args, index = _audio_inputs(cuts, 0)
+    graph = (_audio_chain(cuts, index, fade_s) + ";\n[ac]"
+             + _loudnorm_args(target_i, target_tp, target_lra) + "[out]")
+    return _measure(args, graph, workdir)
+
+
+def _measure(inputs: list[str], graph: str, workdir: Path) -> LoudnessStats:
     script = workdir / "loudness.filter"
     script.write_text(graph, encoding="utf-8")
     stderr = _run_ffmpeg(
-        [_require("ffmpeg"), "-hide_banner", "-nostats", "-i", str(source), *_graph_args(script),
+        [_require("ffmpeg"), "-hide_banner", "-nostats", *inputs, *_graph_args(script),
          "-map", "[out]", "-f", "null", "-"],
         "Measuring loudness",
     )
@@ -240,16 +328,19 @@ def measure_loudness(
 
 
 def _loudnorm(
-    source: Path, workdir: Path, segments: list[tuple[float, float]], render: RenderStyle,
-    true_peak_db: float, two_pass: bool,
+    cuts: list[Cut], workdir: Path, render: RenderStyle, true_peak_db: float, two_pass: bool,
 ) -> str:
     """The loudnorm filter for the cut audio; two passes measure first, for an exact level."""
     norm = f"loudnorm=I={render.loudness_lufs}:TP={true_peak_db}:LRA={render.loudness_range}"
+    if all(cut.path is None for cut in cuts):
+        return "anull"  # only silence: nothing to level
     if two_pass:
-        stats = measure_loudness(
-            source, workdir, segments, render.loudness_lufs, true_peak_db, render.loudness_range,
-            fade_s=render.fade_ms / 1000,
+        stats = measure_cuts(
+            cuts, workdir, render.fade_ms / 1000,
+            render.loudness_lufs, true_peak_db, render.loudness_range,
         )
+        if is_silent(stats):
+            return "anull"  # levelling silence gives NaN samples
         norm += (
             f":measured_I={stats.integrated}:measured_TP={stats.true_peak}"
             f":measured_LRA={stats.lra}:measured_thresh={stats.threshold}"
@@ -260,27 +351,28 @@ def _loudnorm(
 
 def replace_audio(
     *,
-    source: Path,
+    cuts: list[Cut],
     reel: Path,
     workdir: Path,
-    segments: list[tuple[float, float]],
     render: RenderStyle,
     true_peak_db: float,
     audio_bitrate: str,
 ) -> Path:
-    """Re-level and re-encode only the Reel's audio (from the source), copying its video."""
-    norm = _loudnorm(source, workdir, segments, render, true_peak_db, two_pass=True)
-    graph = _audio_chain(segments, render.fade_ms / 1000) + f";\n[ac]{norm},aresample=48000[aout]"
+    """Re-level and re-encode only the Reel's audio (from the clips), copying its video."""
+    norm = _loudnorm(cuts, workdir, render, true_peak_db, two_pass=True)
+    args, index = _audio_inputs(cuts, 0)
+    reel_input = len(args) // 4  # each audio input is: -t <s> -i <path>
+    graph = (_audio_chain(cuts, index, render.fade_ms / 1000)
+             + f";\n[ac]{norm},aresample=48000[aout]")
     script = workdir / "audio.filter"
     script.write_text(graph, encoding="utf-8")
     partial = reel.with_name(reel.stem + ".partial" + reel.suffix)
     _run_ffmpeg(
-        [_require("ffmpeg"), "-hide_banner", "-nostats", "-y", "-i", str(source.resolve()),
-         "-i", str(reel.resolve()), *_graph_args(script.resolve()),
-         "-map", "1:v", "-map", "[aout]", "-c:v", "copy",
-         "-c:a", "aac", "-b:a", audio_bitrate, "-ar", "48000",
+        [_require("ffmpeg"), "-hide_banner", "-nostats", "-y", *args, "-i", str(reel),
+         *_graph_args(script.resolve()), "-map", f"{reel_input}:v", "-map", "[aout]",
+         "-c:v", "copy", "-c:a", "aac", "-b:a", audio_bitrate, "-ar", "48000",
          "-movflags", "+faststart", "-shortest", str(partial.resolve())],
-        "Re-encoding the audio",
+        "Re-levelling the audio",
     )
     os.replace(partial, reel)
     return reel
@@ -296,71 +388,77 @@ def frame_rate(fps: float) -> str:
     return f"{fps:.3f}"
 
 
-def _in_order_runs(segments: list[tuple[float, float]]) -> list[list[tuple[float, float]]]:
-    """Split segments (in output order) into runs that go forward in the source."""
-    runs: list[list[tuple[float, float]]] = []
-    for seg in segments:
-        if runs and seg[0] >= runs[-1][-1][1] - 1e-6:
-            runs[-1].append(seg)
-        else:
-            runs.append([seg])
-    return runs
+@dataclass(frozen=True)
+class Piece:
+    """Frames of one clip that play one after another: segments in clip seconds, in order.
+    Each piece is cropped (and zoomed) on its own, then scaled to the output size."""
+
+    path: Path
+    has_audio: bool
+    segments: list[tuple[float, float]]
+    crop: tuple[int, int, int, int]  # x, y, width, height in upright clip pixels
+    crop_name: str = "crop@fr"  # filter name the crop commands address
+    crop_commands_file: str | None = None
+    zoom_expr: str | None = None
+    zoom_anchor_y: float = 0.5
+
+
+def piece_cuts(pieces: list[Piece]) -> list[Cut]:
+    """The audio of the pieces, in output order."""
+    return [Cut(p.path if p.has_audio else None, s, e) for p in pieces for s, e in p.segments]
 
 
 def render_reel(
     *,
-    source: Path,
+    pieces: list[Piece],
     target: Path,
     workdir: Path,
-    segments: list[tuple[float, float]],
-    crop: tuple[int, int, int, int],
     captions_file: str,
     fonts_dir: str,
-    crop_commands_file: str | None = None,
-    zoom_expr: str | None = None,
-    zoom_anchor_y: float = 0.5,
     encode: EncodeStyle,
     fps: float,
     render: RenderStyle,
     two_pass_loudness: bool,
 ) -> Path:
-    """Cut, crop, scale, caption and loudness-level `source` into a vertical H.264/AAC file.
+    """Cut, crop, scale, caption and loudness-level the clips into a vertical H.264/AAC file.
 
-    Runs ffmpeg in `workdir`, so `captions_file` and `fonts_dir` are relative to it.
-    Segments are in output order. `select` keeps frames in source order, so each run that
-    goes forward in the source reads its own copy of the input, and the runs are joined.
+    Runs ffmpeg in `workdir`, so `captions_file`, `fonts_dir` and crop command files are
+    relative to it. `select` keeps frames in source order, so each piece reads its own copy
+    of its clip; the pieces are joined in order.
     """
     rate = frame_rate(fps)
     half = 0.5 / fps
-    runs = _in_order_runs(segments)
-    cuts = []
-    for r, run in enumerate(runs):
-        select = "+".join(f"between(t,{s - half:.6f},{e - half:.6f})" for s, e in run)
-        cuts.append(f"[{r}:v]fps={rate},select='{select}',setpts=N/(({rate})*TB)")
-    if len(runs) == 1:
-        video_in = cuts[0] + ","
-    else:
-        video_in = "".join(f"{c}[vr{r}];\n" for r, c in enumerate(cuts)) + "".join(
-            f"[vr{r}]" for r in range(len(runs))
-        ) + f"concat=n={len(runs)}:v=1:a=0,"
     inputs: list[str] = []
-    for r, run in enumerate(runs):  # stop decoding soon after the last frame each input needs
-        last = max(e for _, e in (segments if r == 0 else run))
-        inputs += ["-t", f"{last + 1.0:.3f}", "-i", str(source.resolve())]
-    x, y, w, h = crop
-    norm = _loudnorm(source, workdir, segments, render, render.true_peak_db, two_pass_loudness)
-    graph = ";\n".join([
-        video_in
-        + (f"sendcmd=f={crop_commands_file}," if crop_commands_file else "")
-        + f"crop@fr=w={w}:h={h}:x={x}:y={y},"
-        + (
-            f"zoompan=z='{zoom_expr}':x='(iw-iw/zoom)/2':y='{zoom_anchor_y:.4f}*(ih-ih/zoom)'"
-            f":d=1:s={w}x{h}:fps={rate},"
-            if zoom_expr else ""
+    chains = []
+    for k, piece in enumerate(pieces):
+        last = max(e for _, e in piece.segments)
+        inputs += ["-t", f"{last + 1.0:.3f}", "-i", str(piece.path.resolve())]
+        select = "+".join(f"between(t,{s - half:.6f},{e - half:.6f})" for s, e in piece.segments)
+        x, y, w, h = piece.crop
+        chains.append(
+            f"[{k}:v]fps={rate},select='{select}',setpts=N/(({rate})*TB),"
+            + (f"sendcmd=f={piece.crop_commands_file}," if piece.crop_commands_file else "")
+            + f"{piece.crop_name}=w={w}:h={h}:x={x}:y={y},"
+            + (
+                f"zoompan=z='{piece.zoom_expr}':x='(iw-iw/zoom)/2'"
+                f":y='{piece.zoom_anchor_y:.4f}*(ih-ih/zoom)':d=1:s={w}x{h}:fps={rate},"
+                if piece.zoom_expr else ""
+            )
+            + f"scale={encode.width}:{encode.height}:flags={encode.scale_flags},setsar=1"
         )
-        + f"scale={encode.width}:{encode.height}:flags={encode.scale_flags},setsar=1,"
-        f"ass=filename={captions_file}:fontsdir={fonts_dir},format=yuv420p[vout]",
-        _audio_chain(segments, render.fade_ms / 1000),
+    finish = f"ass=filename={captions_file}:fontsdir={fonts_dir},format=yuv420p[vout]"
+    if len(chains) == 1:
+        video = chains[0] + "," + finish
+    else:
+        video = "".join(f"{c}[v{k}];\n" for k, c in enumerate(chains)) + "".join(
+            f"[v{k}]" for k in range(len(chains))
+        ) + f"concat=n={len(chains)}:v=1:a=0," + finish
+    cuts = piece_cuts(pieces)
+    audio_args, index = _audio_inputs(cuts, len(pieces))
+    norm = _loudnorm(cuts, workdir, render, render.true_peak_db, two_pass_loudness)
+    graph = ";\n".join([
+        video,
+        _audio_chain(cuts, index, render.fade_ms / 1000),
         f"[ac]{norm},aresample=48000[aout]",
     ])
     script = workdir / "render.filter"
@@ -368,7 +466,7 @@ def render_reel(
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_name(target.stem + ".partial" + target.suffix)
     _run_ffmpeg(
-        [_require("ffmpeg"), "-hide_banner", "-nostats", "-y", *inputs,
+        [_require("ffmpeg"), "-hide_banner", "-nostats", "-y", *inputs, *audio_args,
          *_graph_args(script.resolve()), "-map", "[vout]", "-map", "[aout]",
          "-c:v", "libx264", "-preset", encode.preset, "-crf", str(encode.crf),
          "-profile:v", "high", "-r", rate,

@@ -20,7 +20,7 @@ from reelbox.contracts import (
     Transcript,
     Word,
 )
-from reelbox.timeline import output_duration, to_output
+from reelbox.timeline import Bounds, output_duration, split_at_clips, to_output
 
 PLAN_FILE = "edit_plan.json"
 SENTENCE_END = (".", "!", "?", "…")
@@ -375,3 +375,134 @@ def plan_story(
         source="llm",
     )
     return PlanResult(plan=plan, warnings=warnings)
+
+
+# --- Scenes: speechless picture kept between scene_min_s and scene_max_s (multi-clip jobs) ---
+
+_EPS = 1e-6
+
+
+def _window(start: float, end: float, keep: float, anchor: str) -> Segment:
+    """A `keep`-second scene inside [start, end], held against `anchor` (start/end/middle)."""
+    if anchor == "end":
+        return Segment(start=end - keep, end=end, kind="scene")
+    if anchor == "start":
+        return Segment(start=start, end=start + keep, kind="scene")
+    mid = (start + end) / 2
+    return Segment(start=mid - keep / 2, end=mid + keep / 2, kind="scene")
+
+
+def find_scenes(transcript: Transcript, bounds: Bounds, pacing: PacingStyle) -> list[Segment]:
+    """Speechless stretches to keep. A clip without speech gives its middle (a clip shorter
+    than scene_min_s is kept whole); with `clip_edges`, so do the stretches before and after
+    the speech in each clip, next to the speech."""
+    words = transcript.words
+    scenes: list[Segment] = []
+    for start, end in bounds:
+        inside = [w for w in words if start - _EPS <= w.start < end]
+        if not inside:
+            keep = min(end - start, pacing.scene_max_s)
+            if keep >= MIN_SEGMENT_S:
+                scenes.append(_window(start, end, keep, "middle"))
+            continue
+        if pacing.scenes != "clip_edges":
+            continue
+        lead_end = inside[0].start - pacing.lead_in_ms / 1000
+        if lead_end - start >= pacing.scene_min_s:
+            keep = min(lead_end - start, pacing.scene_max_s)
+            scenes.append(_window(start, lead_end, keep, "end"))
+        tail_start = inside[-1].end + pacing.tail_ms / 1000
+        if end - tail_start >= pacing.scene_min_s:
+            keep = min(end - tail_start, pacing.scene_max_s)
+            scenes.append(_window(tail_start, end, keep, "start"))
+    return scenes
+
+
+def speech_pacing(pacing: PacingStyle, scenes: list[Segment]) -> PacingStyle:
+    """Pacing for the speech part: the length limit minus what the scenes need at least."""
+    if not scenes:
+        return pacing
+    reserved = sum(min(s.duration, pacing.scene_min_s) for s in scenes)
+    return pacing.model_copy(update={"max_length_s": max(pacing.max_length_s - reserved, 1.0)})
+
+
+def _has_word(seg: Segment, words: list[Word]) -> bool:
+    """A word belongs to the piece holding its middle (a word cut off at a clip's end
+    doesn't make the next clip's first moments speech)."""
+    return any(seg.start <= (w.start + w.end) / 2 < seg.end for w in words)
+
+
+def _shrink(scenes: list[Segment], speech: list[Segment], excess: float, floor: float
+            ) -> list[Segment]:
+    """Shorten scenes evenly by `excess` seconds in total, none below `floor` seconds.
+    A scene next to speech keeps its side next to the speech."""
+    out = list(scenes)
+    for _ in range(len(out) + 1):
+        room = [max(0.0, s.duration - floor) for s in out]
+        if excess <= _EPS or sum(room) <= _EPS:
+            break
+        share = excess / sum(1 for r in room if r > _EPS)
+        for i, seg in enumerate(out):
+            cut = min(room[i], share)
+            if cut <= _EPS:
+                continue
+            anchor = ("end" if any(abs(s.start - seg.end) < 0.01 for s in speech)
+                      else "start" if any(abs(s.end - seg.start) < 0.01 for s in speech)
+                      else "middle")
+            out[i] = _window(seg.start, seg.end, seg.duration - cut, anchor)
+            excess -= cut
+    return out
+
+
+def with_scenes(
+    result: PlanResult | None, scenes: list[Segment], bounds: Bounds, transcript: Transcript,
+    pacing: PacingStyle,
+) -> PlanResult:
+    """Put the scenes into a speech plan (or make a scenes-only plan when nobody speaks).
+
+    Speech is split at clip boundaries (padding that spills into the next clip is left out),
+    the hook stays first and everything else plays in source order.
+    """
+    words = transcript.words
+    if result is None:
+        if not scenes:
+            raise StageError("There is nothing to keep: no speech and no scenes.",
+                             "Check the clips aren't empty.")
+        warnings: list[str] = []
+        total = output_duration(scenes)
+        if total > pacing.max_length_s:  # speechless clips only: even below scene_min_s
+            scenes = _shrink(scenes, [], total - pacing.max_length_s, MIN_SEGMENT_S)
+        return PlanResult(EditPlan(segments=scenes, captions=[]), warnings)
+    plan = result.plan
+    speech = [s for s in split_at_clips(plan.segments, bounds, MIN_SEGMENT_S)
+              if len(bounds) == 1 or _has_word(s, words)]
+    if not scenes and speech == plan.segments:
+        return result
+    head = 0
+    if plan.hook is not None:
+        while (head < len(speech) and speech[head].start >= plan.hook.start - _EPS
+               and speech[head].end <= plan.hook.end + _EPS):
+            head += 1
+    kept_scenes = []
+    for scene in scenes:  # never show a moment twice
+        if all(scene.end <= s.start + _EPS or scene.start >= s.end - _EPS for s in speech):
+            kept_scenes.append(scene)
+    warnings = list(result.warnings)
+    total = output_duration(speech) + output_duration(kept_scenes)
+    if total > pacing.max_length_s:
+        kept_scenes = _shrink(kept_scenes, speech, total - pacing.max_length_s,
+                              min(pacing.scene_min_s, pacing.scene_max_s))
+        while kept_scenes and output_duration(speech) + output_duration(kept_scenes) \
+                > pacing.max_length_s + _EPS:
+            kept_scenes.pop()
+            warnings.append("Left out a scene to stay within the length limit.")
+    body = sorted(speech[head:] + kept_scenes, key=lambda s: s.start)
+    segments = speech[:head] + body
+    captions = []
+    for chunk in plan.captions:  # a caption ends with its speech, not across a scene
+        last = words[chunk.word_indices[-1]]
+        own = [s for s in segments if s.start - _EPS <= last.end <= s.end + _EPS]
+        end = min(chunk.end, own[0].end) if own else chunk.end
+        captions.append(chunk.model_copy(update={"end": max(end, last.end)}))
+    new = plan.model_copy(update={"segments": segments, "captions": captions})
+    return PlanResult(plan=new, warnings=warnings)

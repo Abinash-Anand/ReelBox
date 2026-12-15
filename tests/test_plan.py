@@ -8,10 +8,13 @@ from reelbox.stages.plan import (
     PickError,
     ends_sentence,
     find_fillers,
+    find_scenes,
     plan_edit,
     plan_story,
+    speech_pacing,
     split_sentences,
     story_prompt,
+    with_scenes,
     wrap,
 )
 from reelbox.timeline import output_duration, to_output
@@ -232,3 +235,81 @@ def test_hook_next_to_a_kept_sentence_shares_no_source_time() -> None:
     hook, rest = plan.segments[0], plan.segments[-1]
     assert rest.end <= hook.start
     assert rest.end >= 1.2 and hook.start <= 1.4  # no word clipped
+
+
+# --- Scenes (multi-clip) ---
+
+# clip 0: talking 0-10 s; clip 1: 20 s of speechless scenery; clip 2: talking again
+TALK_BOUNDS = [(0.0, 10.0), (10.0, 30.0), (30.0, 38.0)]
+
+
+def _two_talks() -> Transcript:
+    return make([("Snow", 1.0, 1.4), ("fell.", 1.5, 2.0), ("We", 2.6, 2.8), ("walked.", 2.9, 3.5),
+                 ("Back", 33.0, 33.4), ("home.", 33.5, 34.0)], duration=38.0)
+
+
+def test_speechless_clip_is_one_scene_within_the_limits() -> None:
+    t = _two_talks()
+    scenes = find_scenes(t, TALK_BOUNDS, PACING)
+    assert len(scenes) == 1 and scenes[0].kind == "scene"
+    assert scenes[0].duration == pytest.approx(PACING.scene_max_s)
+    assert 10.0 < scenes[0].start and scenes[0].end < 30.0  # the middle of the scenery
+    result = with_scenes(plan_edit(t, speech_pacing(PACING, scenes), CAPTIONS), scenes,
+                         TALK_BOUNDS, t, PACING)
+    kinds = [s.kind for s in result.plan.segments]
+    runs = [k for i, k in enumerate(kinds) if i == 0 or kinds[i - 1] != k]
+    assert runs == ["speech", "scene", "speech"]  # in source order
+    assert all(s.start >= b[0] - 1e-6 and s.end <= b[1] + 1e-6 for s in result.plan.segments
+               for b in [TALK_BOUNDS[[k for k, (a, e) in enumerate(TALK_BOUNDS)
+                                      if a - 1e-6 <= s.start < e][0]]])
+    for chunk in result.plan.captions:  # no caption stays up through the scene
+        end = to_output(result.plan.segments, chunk.end)
+        scene_at = to_output(result.plan.segments, scenes[0].start)
+        assert end <= scene_at + 1e-6 or to_output(result.plan.segments, chunk.start) >= scene_at
+
+
+def test_short_speechless_clip_is_kept_whole_and_edges_only_on_request() -> None:
+    t = _two_talks()
+    bounds = [(0.0, 10.0), (10.0, 11.5), (11.5, 38.0)]
+    scenes = find_scenes(t, bounds, PACING)
+    assert [(s.start, s.end) for s in scenes] == [(10.0, 11.5)]
+    edges = PACING.model_copy(update={"scenes": "clip_edges"})
+    scenes = find_scenes(t, bounds, edges)
+    # clip 2 is silent from 11.5 s until "Back" at 33 s: its lead stretch ends at the lead-in
+    lead = [s for s in scenes if 11.5 <= s.start and s.end < 33.0]
+    assert len(lead) == 1
+    assert lead[0].end == pytest.approx(33.0 - PACING.lead_in_ms / 1000)
+    assert lead[0].duration == pytest.approx(PACING.scene_max_s)
+    tail = [s for s in scenes if s.end <= 10.0]  # clip 0 ends 6.5 s after "walked."
+    assert len(tail) == 1 and tail[0].start == pytest.approx(3.5 + PACING.tail_ms / 1000)
+    assert len(scenes) == 4  # plus clip 1 whole and the 3.6 s after "home." in clip 2
+
+
+def test_scenes_shrink_evenly_to_fit_the_length_limit() -> None:
+    t = make([], duration=40.0)
+    bounds = [(0.0, 10.0), (10.0, 20.0), (20.0, 30.0), (30.0, 40.0)]
+    short = PACING.model_copy(update={"max_length_s": 12.0})
+    scenes = find_scenes(t, bounds, short)
+    assert len(scenes) == 4 and output_duration(scenes) == pytest.approx(24.0)
+    result = with_scenes(None, scenes, bounds, t, short)
+    durations = [s.duration for s in result.plan.segments]
+    assert sum(durations) == pytest.approx(12.0) and max(durations) - min(durations) < 1e-6
+    assert result.plan.captions == [] and result.plan.hook is None
+
+
+def test_speech_padding_never_spills_into_the_next_clip() -> None:
+    t = make([("Hi", 0.5, 0.9), ("there.", 1.0, 1.4), ("Next", 2.2, 2.6), ("clip.", 2.7, 3.0)],
+             duration=6.0)
+    bounds = [(0.0, 1.6), (1.6, 6.0)]  # the tail after "there." runs past clip 0's end
+    result = with_scenes(plan_edit(t, PACING, CAPTIONS), [], bounds, t, PACING)
+    for seg in result.plan.segments:
+        assert not (seg.start < 1.6 < seg.end)  # nothing crosses the boundary
+    assert all(any(w.start < s.end and w.end > s.start for w in t.words)
+               for s in result.plan.segments)
+
+
+def test_a_word_cut_off_at_a_clip_end_stays_in_its_clip() -> None:
+    t = make([("Hi", 0.5, 0.9), ("the-", 1.4, 1.75)], duration=6.0)  # "the-" runs past 1.6
+    bounds = [(0.0, 1.6), (1.6, 6.0)]
+    result = with_scenes(plan_edit(t, PACING, CAPTIONS), [], bounds, t, PACING)
+    assert all(s.end <= 1.6 + 1e-6 for s in result.plan.segments)

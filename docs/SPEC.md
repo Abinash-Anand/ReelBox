@@ -35,7 +35,7 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 7. On the face fixture, the face centre stays inside the crop and outside the bottom/right UI zones in ≥ 95% of sampled frames.
 8. The first seconds of the output are the hook span named in `edit_plan.json`; if the LLM call fails, the fallback plan is used and the job ends `done` with a warning.
 9. `reelbox rerun <job> --from render` repeats only that stage and later ones; `--preview` renders 540×960 in under a quarter of the full render time.
-10. A missing file, no audio track, a clip under 5 s or no speech ends the job `needs_attention` with a plain-language message and the next thing to check.
+10. A missing file, a non-video or a recording (or set of clips) under 5 s ends the job `needs_attention` with a plain-language message and the next thing to check. No audio track or no speech is not an error since M6c: the Reel is made from the picture (see 18), with a plain warning.
 11. `reelbox watch <folder>` takes a video only after its size and modification time have stayed the same for `watch.settle_s`; files still being copied, hidden files and non-videos are left alone.
 12. In one watch session each file is handled once; it is handled again only if it changes. Recordings already made are skipped with one line; a failed one ends `needs_attention` and the watcher goes on with the next file. A recording whose Reel is made (or was already made) moves to `<folder>/<watch.done_folder>/` without overwriting anything, and its job points to the new path; failed recordings stay in the folder.
 13. `reelbox watch <folder> --once` handles what is in the folder, then exits (code 1 if any job needs attention); without `--once`, Ctrl+C stops it cleanly.

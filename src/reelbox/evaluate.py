@@ -20,8 +20,8 @@ from reelbox.contracts import (
     EditPlan,
     EvalReport,
     EvalStyle,
-    Framing,
     Job,
+    JobFraming,
     JobStatus,
     Segment,
     StageError,
@@ -31,7 +31,7 @@ from reelbox.contracts import (
 from reelbox.geometry import crop_at
 from reelbox.stages import frame, plan, render, transcribe
 from reelbox.store import load_artifact, save_artifact
-from reelbox.timeline import output_duration, to_output, to_source
+from reelbox.timeline import Bounds, clip_at, clip_bounds, output_duration, to_output, to_source
 
 EVALS_DIR = "evals"
 
@@ -51,6 +51,8 @@ DIRECTION: dict[str, str | None] = {
     "length_s": None,
     "length_share": None,
     "words_kept_share": None,
+    "scene_shortest_s": None,
+    "scene_longest_s": None,
 }
 
 
@@ -141,7 +143,7 @@ def loudness_jumps(
 
 
 def crop_motion(
-    framing: Framing, segments: list[Segment], fps: float, deadband: float
+    framing: JobFraming, bounds: Bounds, segments: list[Segment], fps: float, deadband: float
 ) -> tuple[float, float]:
     """(95th percentile crop speed in crop widths per second, direction reversals per second).
 
@@ -152,7 +154,8 @@ def crop_motion(
     cuts = cut_times(segments)
     centres = []
     for k in range(frames):
-        box = crop_at(framing, to_source(segments, k / fps), with_zooms=False)
+        t = to_source(segments, k / fps)
+        box = crop_at(framing.clips[clip_at(bounds, t)], t, with_zooms=False)
         centres.append((box.x + box.width / 2, box.y + box.height / 2, box.width))
     speeds, signs = [], []
     for k in range(1, frames):
@@ -182,14 +185,14 @@ def reel_shape(job: Job, style: Style) -> tuple[int, int, float]:
 class JobFiles:
     transcript: Transcript
     plan: EditPlan
-    framing: Framing
+    framing: JobFraming
 
 
 def load_files(job_dir: Path) -> JobFiles:
     return JobFiles(
         transcript=load_artifact(job_dir, transcribe.TRANSCRIPT_FILE, Transcript),
         plan=load_artifact(job_dir, plan.PLAN_FILE, EditPlan),
-        framing=load_artifact(job_dir, frame.FRAMING_FILE, Framing),
+        framing=load_artifact(job_dir, frame.FRAMING_FILE, JobFraming),
     )
 
 
@@ -203,7 +206,8 @@ def evaluate(job: Job, job_dir: Path, style: Style, label: str) -> EvalReport:
     workdir.mkdir(parents=True, exist_ok=True)
     kind = job.output.kind
     width, height, fps = reel_shape(job, style)
-    segments = render.snap_segments(files.plan.segments, fps)
+    bounds = clip_bounds(job.sources)
+    segments = render.snap_segments(files.plan.segments, fps, bounds)
     tolerance = ev.word_cut_tolerance_ms / 1000
     hard: dict[str, bool] = {}
     metrics: dict[str, float] = {}
@@ -257,7 +261,12 @@ def evaluate(job: Job, job_dir: Path, style: Style, label: str) -> EvalReport:
     metrics["length_share"] = round(length / style.pacing.max_length_s, 3)
     metrics["shortest_segment_s"] = round(min(s.duration for s in segments), 2)
     metrics["cuts_per_min"] = round(len(cuts) / length * 60, 2)
-    metrics["zooms_per_min"] = round(len(files.framing.zooms) / length * 60, 2)
+    zooms = sum(len(f.zooms) for f in files.framing.clips)
+    metrics["zooms_per_min"] = round(zooms / length * 60, 2)
+    scenes = [s.duration for s in segments if s.kind == "scene"]
+    if scenes:
+        metrics["scene_shortest_s"] = round(min(scenes), 2)
+        metrics["scene_longest_s"] = round(max(scenes), 2)
 
     words = _kept_words(files.plan, files.transcript, segments, tolerance)
     if words:
@@ -271,7 +280,7 @@ def evaluate(job: Job, job_dir: Path, style: Style, label: str) -> EvalReport:
     if lags:
         metrics["caption_lag_ms"] = round(sum(lags) / len(lags) * 1000, 1)
 
-    speed, reversals = crop_motion(files.framing, segments, fps, ev.jitter_deadband)
+    speed, reversals = crop_motion(files.framing, bounds, segments, fps, ev.jitter_deadband)
     metrics["crop_speed_p95"] = round(speed, 4)
     metrics["crop_reversals_per_s"] = round(reversals, 3)
 

@@ -1,6 +1,6 @@
 # Feature: multi-clip assembly and general video
 
-Status: approved (user delegated all decisions, 2026-12-15)
+Status: built (2026-12-15)
 Spec link: `docs/SPEC.md`, new acceptance items; `docs/TASKLIST.md` Phase 4
 
 ## Goal
@@ -13,6 +13,8 @@ walk), without chopping quiet visual moments and without needing a face.
   scenes: kept between the mood's `scene_min_s` and `scene_max_s`, cut only at their ends,
   never by silence rules.
 - Clips with no speech at all: rule plan only (nothing is sent to the model), no hook.
+- Which stretches become scenes is `pacing.scenes`: `speechless_clips` (default; talking-head
+  jobs are unchanged) or `clip_edges` (also scenery before/after the speech in each clip).
 - Each clip is framed on its own: face tracking where a face is clear; otherwise a steady
   centre crop or the mood's slow drift. No hunting for small or distant faces.
 - Clip boundaries are where transitions go (see `themes.md`).

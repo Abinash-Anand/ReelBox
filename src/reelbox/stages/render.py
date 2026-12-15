@@ -21,6 +21,7 @@ from reelbox.contracts import (
     EditPlan,
     EncodeStyle,
     Framing,
+    JobFraming,
     MediaInfo,
     Output,
     OutputFormat,
@@ -28,14 +29,21 @@ from reelbox.contracts import (
     RenderStyle,
     SafeZone,
     Segment,
+    SourceClip,
     StageError,
     Style,
 )
 from reelbox.geometry import crop_at
-from reelbox.timeline import output_duration, to_output, to_source
+from reelbox.timeline import (
+    Bounds,
+    clip_at,
+    clip_bounds,
+    output_duration,
+    to_output,
+    to_source,
+)
 
 CAPTIONS_FILE = "captions.ass"
-CROP_COMMANDS_FILE = "crop.cmd"
 PREVIEW_FILE = "preview.mp4"
 FONTS_DIR = "fonts"
 # The 1080x1920 canvas captions are laid out on; ffmpeg scales it for previews.
@@ -87,16 +95,34 @@ def safe_box(zone: SafeZone) -> Box:
     )
 
 
-def snap_segments(segments: list[Segment], fps: float) -> list[Segment]:
-    """Put cut points on the frame grid so audio and video stay in sync across many cuts."""
+def snap_segments(
+    segments: list[Segment], fps: float, bounds: Bounds | None = None
+) -> list[Segment]:
+    """Put cut points on each clip's frame grid so audio and video stay in sync across
+    many cuts. Times stay joined; a cut never moves past its clip's end."""
+    bounds = bounds or [(0.0, float("inf"))]
     snapped = []
     for seg in segments:
-        start = round(seg.start * fps) / fps
-        end = round(seg.end * fps) / fps
+        k = clip_at(bounds, seg.start)
+        offset, clip_end = bounds[k]
+        start = offset + round((seg.start - offset) * fps) / fps
+        end = min(offset + round((seg.end - offset) * fps) / fps, clip_end)
         if end <= start:
             end = start + 1 / fps
-        snapped.append(Segment(start=start, end=end))
+        snapped.append(seg.model_copy(update={"start": start, "end": end}))
     return snapped
+
+
+def pieces_of(segments: list[Segment], bounds: Bounds) -> list[tuple[int, list[Segment]]]:
+    """Group output-ordered segments into (clip, segments) runs that play forward in one clip."""
+    runs: list[tuple[int, list[Segment]]] = []
+    for seg in segments:
+        k = clip_at(bounds, seg.start)
+        if runs and runs[-1][0] == k and seg.start >= runs[-1][1][-1].end - 1e-6:
+            runs[-1][1].append(seg)
+        else:
+            runs.append((k, [seg]))
+    return runs
 
 
 def layout_captions(
@@ -197,7 +223,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 
 def crop_commands(
-    framing: Framing, segments: list[Segment], fps: float
+    framing: Framing, segments: list[Segment], fps: float, name: str = "crop@fr"
 ) -> tuple[CropBox, str]:
     """First crop box, and ffmpeg sendcmd lines moving it (output time). The box keeps one
     size: ffmpeg 6 hangs when a crop's size changes mid-stream."""
@@ -209,7 +235,7 @@ def crop_commands(
         t_out = k / fps
         box = crop_at(framing, to_source(segments, t_out), with_zooms=False)
         if (box.x, box.y) != (last.x, last.y):
-            lines.append(f"{t_out:.4f} crop@fr x {box.x}, crop@fr y {box.y};")
+            lines.append(f"{t_out:.4f} {name} x {box.x}, {name} y {box.y};")
             last = box
     return first, "\n".join(lines) + ("\n" if lines else "")
 
@@ -247,6 +273,8 @@ def settle_loudness(
     setting. AAC can lift peaks past what loudnorm allowed, by an amount that varies from
     one setting to the next, so the only reliable check is on the encoded file itself."""
     level = measure()
+    if media.is_silent(level):
+        return level, ["The Reel has no sound, so its loudness wasn't levelled."]
     for step in render.peak_retries:
         if level_ok(level, render):
             break
@@ -335,11 +363,32 @@ def upscale_warning(framing: Framing, fmt: OutputFormat, style: Style) -> str | 
     )
 
 
+def _clips(
+    source: Path | list[SourceClip], framing: Framing | JobFraming
+) -> tuple[list[SourceClip], list[Framing]]:
+    """Accept one file and one Framing (a one-clip job) or a job's clips and JobFraming."""
+    if isinstance(source, Path):
+        info = media.probe(source)
+        clips = [SourceClip(path=str(source), name=source.stem, hash="0" * 64, media=info)]
+    else:
+        clips = source
+    framings = framing.clips if isinstance(framing, JobFraming) else [framing]
+    if len(framings) != len(clips):
+        raise StageError(
+            f"framing.json has {len(framings)} clip(s), the job has {len(clips)}.",
+            "Run: reelbox rerun <job> --from frame",
+        )
+    for clip in clips:
+        if clip.media is None:
+            clip.media = media.probe(Path(clip.path))
+    return clips, framings
+
+
 def render(
     job_dir: Path,
-    source: Path,
+    source: Path | list[SourceClip],
     plan: EditPlan,
-    framing: Framing,
+    framing: Framing | JobFraming,
     style: Style,
     out_path: Path,
     preview: bool,
@@ -347,21 +396,41 @@ def render(
 ) -> RenderResult:
     """Render the Reel. `fmt` is the final size and frame rate (default: the style's)."""
     job_dir.mkdir(parents=True, exist_ok=True)
+    clips, framings = _clips(source, framing)
+    bounds = clip_bounds(clips)
     fmt_notes: list[str] = []
     if fmt is None:
-        fmt, fmt_notes = output_format(style, media.probe(source), None, None)
+        fmt, fmt_notes = output_format(style, clips[0].media, None, None)
     fps = min(fmt.fps, style.render.preview_max_fps) if preview else fmt.fps
-    segments = snap_segments(plan.segments, fps)
+    segments = snap_segments(plan.segments, fps, bounds)
     layouts, warnings = layout_captions(plan.captions, segments, style)
     write_ass(layouts, style, job_dir / CAPTIONS_FILE)
     fonts = job_dir / FONTS_DIR
     fonts.mkdir(parents=True, exist_ok=True)
     shutil.copy2(font_path(style), fonts / font_path(style).name)
-    first, commands = crop_commands(framing, segments, fps)
-    commands_file = None
-    if commands:
-        (job_dir / CROP_COMMANDS_FILE).write_text(commands, encoding="utf-8")
-        commands_file = CROP_COMMANDS_FILE
+    for old in job_dir.glob("crop*.cmd"):
+        old.unlink()
+    pieces = []
+    for n, (k, piece_segments) in enumerate(pieces_of(segments, bounds)):
+        clip, clip_framing = clips[k], framings[k]
+        name = f"crop@fr{n}"
+        first, commands = crop_commands(clip_framing, piece_segments, fps, name)
+        commands_file = None
+        if commands:
+            commands_file = f"crop{n}.cmd"
+            (job_dir / commands_file).write_text(commands, encoding="utf-8")
+        offset = bounds[k][0]
+        assert clip.media is not None
+        pieces.append(media.Piece(
+            path=Path(clip.path),
+            has_audio=clip.media.has_audio,
+            segments=[(s.start - offset, s.end - offset) for s in piece_segments],
+            crop=(first.x, first.y, first.width, first.height),
+            crop_name=name,
+            crop_commands_file=commands_file,
+            zoom_expr=zoom_expression(clip_framing, piece_segments),
+            zoom_anchor_y=clip_framing.face_target_y if clip_framing.path else 0.5,
+        ))
     if preview:
         encode = style.render.preview
     else:
@@ -371,35 +440,29 @@ def render(
             preset=style.render.final.preset, scale_flags=style.render.final.scale_flags,
         )
         warnings += fmt_notes
-        upscaled = upscale_warning(framing, fmt, style)
-        if upscaled:
-            warnings.append(upscaled)
+        used = sorted({k for k, _ in pieces_of(segments, bounds)})
+        upscaled = [w for k in used if (w := upscale_warning(framings[k], fmt, style))]
+        warnings += upscaled[:1]
     target = job_dir / PREVIEW_FILE if preview else out_path
     media.render_reel(
-        source=source,
+        pieces=pieces,
         target=target,
         workdir=job_dir,
-        segments=[(s.start, s.end) for s in segments],
-        crop=(first.x, first.y, first.width, first.height),
         captions_file=CAPTIONS_FILE,
         fonts_dir=FONTS_DIR,
-        crop_commands_file=commands_file,
-        zoom_expr=zoom_expression(framing, segments),
-        zoom_anchor_y=framing.face_target_y if framing.path else 0.5,
         encode=encode,
         fps=fps,
         render=style.render,
         two_pass_loudness=not preview,
     )
     if not preview:
-        cut = [(seg.start, seg.end) for seg in segments]
+        cuts = media.piece_cuts(pieces)
 
         def reencode(step: PeakRetry) -> None:
             media.replace_audio(
-                source=source,
+                cuts=cuts,
                 reel=target,
                 workdir=job_dir,
-                segments=cut,
                 render=style.render,
                 true_peak_db=step.true_peak_db,
                 audio_bitrate=step.audio_bitrate,

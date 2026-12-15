@@ -1,6 +1,9 @@
+import subprocess
 from pathlib import Path
 
+import numpy as np
 import pytest
+from numpy.typing import NDArray
 
 from reelbox import media
 from reelbox.config import load_style
@@ -13,9 +16,11 @@ from reelbox.contracts import (
     MediaInfo,
     PeakRetry,
     Segment,
+    SourceClip,
     StageError,
     Zoom,
 )
+from reelbox.stages.frame import plan_job_framing
 from reelbox.stages.render import (
     crop_commands,
     layout_captions,
@@ -26,6 +31,7 @@ from reelbox.stages.render import (
     snap_segments,
     write_ass,
 )
+from reelbox.timeline import clip_bounds
 
 STYLE = load_style(Path("config/style.yaml"))
 
@@ -249,3 +255,55 @@ def test_preview_stays_at_most_30_fps(speech_clip: Path, tmp_path: Path) -> None
     render(tmp_path / "job", speech_clip, plan, framing, FAST, tmp_path / "x.mp4", True, fmt=fmt)
     info = media.probe(tmp_path / "job" / "preview.mp4")
     assert (info.width, info.height) == (540, 960) and info.fps == pytest.approx(30)
+
+
+def _square_clip(path: Path, size: str, box: int, audio: bool, rotate: bool = False) -> Path:
+    """3 s of black with a white square in the middle (and a tone if `audio`)."""
+    w, h = (int(v) for v in size.split("x"))
+    src = path.with_name("plain-" + path.name) if rotate else path
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+           f"color=black:size={size}:rate=30:duration=3,drawbox=x={(w - box) // 2}"
+           f":y={(h - box) // 2}:w={box}:h={box}:color=white:t=fill"]
+    if audio:
+        cmd += ["-f", "lavfi", "-i", "sine=frequency=500:duration=3", "-c:a", "aac", "-shortest"]
+    subprocess.run([*cmd, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                    str(src)], check=True)
+    if rotate:  # a phone held upright: stored landscape, tagged to turn 90 degrees
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                        "-display_rotation", "90", "-i", str(src), "-c", "copy", str(path)],
+                       check=True)
+    return path
+
+
+def _square_shape(frame: NDArray[np.uint8]) -> float:
+    """Width / height of the white square in a frame."""
+    ys, xs = np.nonzero(frame.min(axis=2) > 200)
+    return float((xs.max() - xs.min() + 1) / (ys.max() - ys.min() + 1))
+
+
+def test_mixed_sizes_rotation_and_silent_clips_render_without_stretching(
+    tmp_path: Path,
+) -> None:
+    files = [
+        _square_clip(tmp_path / "wide.mp4", "640x360", 80, audio=True),
+        _square_clip(tmp_path / "phone.mp4", "640x360", 80, audio=True, rotate=True),
+        _square_clip(tmp_path / "big.mp4", "1280x720", 160, audio=False),
+    ]
+    clips = [SourceClip(path=str(f), name=f.stem, hash="0" * 64, media=media.probe(f))
+             for f in files]
+    assert clips[1].media is not None and clips[1].media.rotation in (90, 270, -90)
+    bounds = clip_bounds(clips)
+    plan = EditPlan(segments=[Segment(start=0.5, end=2.5),
+                              Segment(start=bounds[1][0] + 0.5, end=bounds[1][0] + 2.5),
+                              Segment(start=bounds[2][0] + 0.5, end=bounds[2][0] + 2.0,
+                                      kind="scene")],
+                    captions=[])
+    framing, _ = plan_job_framing(clips, bounds, plan, STYLE.framing, STYLE.safe_zone, None)
+    result = render(tmp_path / "job", clips, plan, framing, FAST, tmp_path / "x.mp4", True)
+    reel = tmp_path / "job" / "preview.mp4"
+    info = media.probe(reel)
+    assert (info.width, info.height) == (540, 960)
+    assert info.duration_s == pytest.approx(5.5, abs=0.1) and result.warnings == []
+    assert info.audio_duration_s == pytest.approx(5.5, abs=0.1)  # silence fills clip 3
+    for t in (1.0, 3.0, 4.8):  # one frame from each clip
+        assert _square_shape(media.grab_frame(reel, t, 540, 960)) == pytest.approx(1.0, abs=0.06)

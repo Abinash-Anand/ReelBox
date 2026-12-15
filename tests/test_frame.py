@@ -6,12 +6,20 @@ import pytest
 from numpy.typing import NDArray
 
 from reelbox.config import load_style
-from reelbox.contracts import CaptionChunk, EditPlan, MediaInfo, Segment, StageError
+from reelbox.contracts import (
+    CaptionChunk,
+    EditPlan,
+    MediaInfo,
+    Segment,
+    SourceClip,
+    StageError,
+)
 from reelbox.geometry import crop_at
 from reelbox.stages.frame import (
     Face,
     center_crop,
     plan_framing,
+    plan_job_framing,
     plan_zooms,
     smooth_path,
 )
@@ -175,3 +183,53 @@ def test_real_yunet_follows_a_moving_face(tmp_path: Path) -> None:
     assert f.method == "face", result.warnings
     start, end = crop_at(f, 0.5, with_zooms=False), crop_at(f, 7.5, with_zooms=False)
     assert end.x - start.x > 300  # the crop moved right with the face
+
+
+class TinyFaces:
+    """A distant passer-by: a confident face only a few pixels tall, moving around."""
+
+    def __init__(self) -> None:
+        self.n = 0
+
+    def detect(self, frame: NDArray[np.uint8]) -> list[Face]:
+        h, w = frame.shape[:2]
+        self.n += 1
+        return [Face(x=(0.2 + 0.05 * (self.n % 10)) * w, y=0.5 * h, w=0.01 * w, h=0.02 * h,
+                     score=0.95)]
+
+
+def test_faces_under_min_face_px_give_the_steady_fallback(landscape: Path) -> None:
+    result = plan_framing(media(1280, 720), landscape, PLAN, FR, ZONE, TinyFaces())
+    assert result.framing.method == "center" and result.framing.path == []
+    assert crop_at(result.framing, 1.0) == crop_at(result.framing, 6.0)  # no jitter
+    assert "found in only 0%" in result.warnings[0]
+
+
+def test_each_clip_is_framed_on_its_own(landscape: Path) -> None:
+    clips = [
+        SourceClip(path=str(landscape), name="a", hash="a" * 64, media=media(1280, 720)),
+        SourceClip(path=str(landscape), name="b", hash="b" * 64,
+                   media=media(1280, 720, rotation=90)),
+        SourceClip(path=str(landscape), name="c", hash="c" * 64, media=media(1280, 720)),
+    ]
+    bounds = [(0.0, 8.0), (8.0, 16.0), (16.0, 24.0)]
+    plan = EditPlan(
+        segments=[Segment(start=0.5, end=7.5), Segment(start=9.0, end=15.0, kind="scene")],
+        captions=[CaptionChunk(start=1.0, end=3.0, lines=["Hi."], word_indices=[0])],
+    )
+    calls: list[int] = []
+
+    class Counting(ScriptedDetector):
+        def detect(self, frame: NDArray[np.uint8]) -> list[Face]:
+            calls.append(1)
+            return super().detect(frame)
+
+    framing, warnings = plan_job_framing(clips, bounds, plan, FR, ZONE,
+                                         Counting(lambda t: (0.5, 0.4)))
+    a, b, c = framing.clips
+    assert a.method == "face" and a.path[0].t == pytest.approx(0.0)
+    assert b.method == "face" and b.path[0].t == pytest.approx(8.0)  # joined time
+    assert (b.source_width, b.source_height) == (720, 1280)  # the phone clip stands upright
+    assert c.method == "center" and c.path == []  # not in the plan: no face search
+    assert [z.start for z in a.zooms] == [1.0] and b.zooms == [] and c.zooms == []
+    assert len(calls) == 2 * 8 * FR.sample_fps

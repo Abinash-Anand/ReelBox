@@ -62,6 +62,15 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+class SourceClip(BaseModel):
+    """One recording of a job. A job joins its clips, in order, into one source timeline."""
+
+    path: str
+    name: str
+    hash: str = Field(min_length=64, max_length=64)
+    media: MediaInfo | None = None  # set by ingest
+
+
 class OutputFormat(BaseModel):
     """The size and frame rate a job's final Reel is rendered at (kept for reruns)."""
 
@@ -89,6 +98,19 @@ class Job(BaseModel):
     output: Output | None = None
     mood: str | None = None  # preset from config/presets/; None = the plain style guide
     output_format: OutputFormat | None = None  # None (older jobs): the style's default
+    # The clips, in order. source_path / media describe the first; source_hash covers all.
+    sources: list[SourceClip] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _one_clip_jobs(cls, data: object) -> object:
+        """Jobs from before multi-clip support have one clip: describe it in `sources`."""
+        if isinstance(data, dict) and not data.get("sources") and "source_path" in data:
+            data = {**data, "sources": [{
+                "path": data["source_path"], "name": data.get("source_name", ""),
+                "hash": data["source_hash"], "media": data.get("media"),
+            }]}
+        return data
 
 
 class Word(BaseModel):
@@ -144,6 +166,11 @@ class TranscriptionStyle(BaseModel):
 
 class PacingStyle(BaseModel):
     max_pause_ms: int = Field(ge=0)  # longer gaps between words are shortened to this
+    # Speechless stretches kept as scenes: "speechless_clips" (only clips with no speech) or
+    # "clip_edges" (also the scenery before and after the speech in each clip).
+    scenes: Literal["speechless_clips", "clip_edges"] = "speechless_clips"
+    scene_min_s: float = Field(default=2.5, gt=0)  # shorter stretches aren't kept as scenes
+    scene_max_s: float = Field(default=6.0, gt=0)  # longer ones are trimmed to this
     sentence_pause_ms: int = Field(ge=0)  # allowance after . ! ? so points can land
     lead_in_ms: int = Field(ge=0)  # kept before the first word
     tail_ms: int = Field(ge=0)  # kept after the last word
@@ -238,6 +265,7 @@ class FramingStyle(BaseModel):
     min_confidence: float = Field(gt=0, le=1)
     sample_fps: float = Field(gt=0)  # frames per second checked for faces
     min_face_ratio: float = Field(ge=0, le=1)  # below this share of frames with a face: centre crop
+    min_face_px: float = Field(default=0, ge=0)  # smaller faces (height, source px) are ignored
     face_target_y: float = Field(gt=0, lt=1)  # face centre height in the frame, from the top
     dead_zone: float = Field(ge=0)  # ignore face moves smaller than this share of crop width
     max_speed: float = Field(gt=0)  # max crop move per second, as a share of crop width
@@ -302,10 +330,11 @@ class Style(BaseModel):
 
 
 class Segment(BaseModel):
-    """A kept stretch of the source, in source seconds."""
+    """A kept stretch of the source, in (joined) source seconds."""
 
     start: float = Field(ge=0)
     end: float = Field(ge=0)
+    kind: Literal["speech", "scene"] = "speech"  # scenes are speechless picture, cut at ends only
 
     @model_validator(mode="after")
     def _positive(self) -> Segment:
@@ -396,6 +425,21 @@ class Framing(BaseModel):
     face_target_y: float = 0.5
     base_scale: float = Field(default=1.0, ge=1)
     zooms: list[Zoom] = Field(default_factory=list)
+
+
+class JobFraming(BaseModel):
+    """Stored as jobs/<id>/framing.json: one Framing per clip, in clip order. Path and zoom
+    times are joined source seconds, like every other stage time."""
+
+    clips: list[Framing] = Field(min_length=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _one_clip_file(cls, data: object) -> object:
+        """framing.json from before multi-clip support holds one Framing."""
+        if isinstance(data, dict) and "clips" not in data and "crop" in data:
+            return {"clips": [data]}
+        return data
 
 
 class Output(BaseModel):

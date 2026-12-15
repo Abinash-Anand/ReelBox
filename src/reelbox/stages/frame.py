@@ -22,12 +22,14 @@ from reelbox.contracts import (
     FacePoint,
     Framing,
     FramingStyle,
+    JobFraming,
     MediaInfo,
     SafeZone,
+    SourceClip,
     StageError,
     Zoom,
 )
-from reelbox.timeline import to_output
+from reelbox.timeline import Bounds, to_output
 
 FRAMING_FILE = "framing.json"
 TARGET_W, TARGET_H = 9, 16
@@ -218,7 +220,8 @@ def detect_path(
     ys: list[float | None] = []
     previous: tuple[float, float] | None = None
     for t, frame in media.sample_frames(source, style.sample_fps, dw, dh):
-        faces = [f for f in detector.detect(frame) if f.score >= style.min_confidence]
+        faces = [f for f in detector.detect(frame)
+                 if f.score >= style.min_confidence and f.h * sy >= style.min_face_px]
         times.append(t)
         if faces:
             face = _pick(faces, previous)
@@ -238,16 +241,21 @@ def plan_framing(
     style: FramingStyle,
     zone: SafeZone,
     detector: FaceDetector | None,
+    offset: float = 0.0,
+    zooms: list[Zoom] | None = None,
 ) -> FramingResult:
+    """Framing for one clip that starts at `offset` on the joined timeline."""
     width, height = upright_size(media_info)
     if width < 16 or height < 16:
         raise StageError(f"The video is only {width}x{height} pixels.", "Use a real recording.")
     crop = center_crop(width, height)
-    zooms = plan_zooms(plan, style)
+    if zooms is None:
+        zooms = plan_zooms(plan, style)
     framing = Framing(source_width=width, source_height=height, crop=crop, zooms=zooms)
     if detector is None:
         return FramingResult(framing)
     times, xs, ys = detect_path(source, width, height, style, detector)
+    times = [offset + t for t in times]
     found = sum(x is not None for x in xs)
     if not times or found / len(times) < style.min_face_ratio:
         share = 0 if not times else round(100 * found / len(times))
@@ -263,3 +271,34 @@ def plan_framing(
         "base_scale": lift_scale(path, crop, height, style, zone),
     })
     return FramingResult(framing)
+
+
+def plan_job_framing(
+    clips: list[SourceClip],
+    bounds: Bounds,
+    plan: EditPlan,
+    style: FramingStyle,
+    zone: SafeZone,
+    detector: FaceDetector | None,
+) -> tuple[JobFraming, list[str]]:
+    """Frame each clip on its own: the face where one is clear, else a steady centre crop.
+    Clips the plan doesn't use get a centre crop without looking for faces."""
+    zooms = plan_zooms(plan, style)
+    framings: list[Framing] = []
+    warnings: list[str] = []
+    for k, clip in enumerate(clips):
+        start, end = bounds[k]
+        if clip.media is None:
+            raise StageError(f"{clip.name} wasn't checked yet.", "Run: reelbox rerun <job>")
+        used = any(start - 1e-6 <= seg.start < end for seg in plan.segments)
+        own = [z.model_copy(update={"end": min(z.end, end)})
+               for z in zooms if start - 1e-6 <= z.start < end]
+        result = plan_framing(clip.media, Path(clip.path), plan, style, zone,
+                              detector if used else None, offset=start, zooms=own)
+        framings.append(result.framing)
+        speech = any(start - 1e-6 <= seg.start < end and seg.kind == "speech"
+                     for seg in plan.segments)
+        if speech:  # for scenery a steady centre crop is the plan, not a fallback
+            prefix = f"{clip.name}: " if len(clips) > 1 else ""
+            warnings += [prefix + w for w in result.warnings]
+    return JobFraming(clips=framings), warnings

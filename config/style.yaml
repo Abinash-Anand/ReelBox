@@ -16,6 +16,9 @@ pacing:
   lead_in_ms: 120         # kept before the first word
   tail_ms: 400            # kept after the last word
   max_length_s: 60        # longer recordings are cut at the last sentence that fits
+  scenes: speechless_clips  # scenery kept: speechless_clips, or clip_edges (also before/after speech)
+  scene_min_s: 2.5        # shorter speechless stretches aren't kept as scenes
+  scene_max_s: 6.0        # longer ones are trimmed to this (cut only at their ends)
   drop_fillers: true
   fillers:
     en: [um, umm, uh, uhh, erm, er, hmm, mm, ah]
@@ -48,6 +51,7 @@ framing:
   min_confidence: 0.7
   sample_fps: 5           # frames per second checked for a face
   min_face_ratio: 0.3     # fewer frames with a face than this: plain centre crop
+  min_face_px: 40         # faces smaller than this (height, source pixels) are ignored: passers-by
   face_target_y: 0.38     # face centre at 38% from the top, clear of the captions
   dead_zone: 0.05         # small head moves don't move the frame
   max_speed: 0.8          # frame follows at most 80% of its width per second

@@ -18,9 +18,10 @@ from reelbox.contracts import (
     CachedPick,
     EditPlan,
     EvalReport,
-    Framing,
     Job,
+    JobFraming,
     JobStatus,
+    PacingStyle,
     StageError,
     StageRecord,
     StoryPick,
@@ -31,7 +32,8 @@ from reelbox.contracts import (
 from reelbox.llm import LLMClient, LLMError
 from reelbox.stages import frame, ingest, plan, render, transcribe
 from reelbox.store import job_dir, list_jobs, load_artifact, load_job, save_artifact, save_job
-from reelbox.watch import FolderWatcher, move_to_done
+from reelbox.timeline import clip_bounds
+from reelbox.watch import FolderWatcher, move_to_done, videos_in
 
 DEFAULT_JOBS_DIR = Path("jobs")
 DEFAULT_OUT_DIR = Path("out")
@@ -76,9 +78,18 @@ def _stage_ingest(job: Job, ctx: StageContext) -> list[str]:
     return []
 
 
+def _ensure_media(job: Job) -> None:
+    """Jobs from before multi-clip support (or reruns from a later stage) need clip lengths."""
+    if job.media is None or any(clip.media is None for clip in job.sources):
+        job.media = ingest.check_input(job)
+
+
 def _stage_transcribe(job: Job, ctx: StageContext) -> list[str]:
+    _ensure_media(job)
+    clips = [(Path(c.path), c.media.duration_s if c.media else 0.0,
+              bool(c.media and c.media.has_audio)) for c in job.sources]
     result = transcribe.transcribe(
-        ctx.folder(job), Path(job.source_path), ctx.style.transcription, make_transcriber(ctx.style)
+        ctx.folder(job), clips, ctx.style.transcription, make_transcriber(ctx.style)
     )
     return result.warnings
 
@@ -91,20 +102,26 @@ def _load[M: BaseModel](folder: Path, name: str, model: type[M], stage: str) -> 
 
 
 def _stage_plan(job: Job, ctx: StageContext) -> list[str]:
+    _ensure_media(job)
     folder = ctx.folder(job)
     transcript = _load(folder, transcribe.TRANSCRIPT_FILE, Transcript, "transcribe")
-    rules = plan.plan_edit(transcript, ctx.style.pacing, ctx.style.captions)
-    result, notes = (None, []) if not ctx.style.llm.enabled else _story_plan(
-        folder, transcript, ctx
-    )
-    if result is None:
-        result = rules
+    bounds = clip_bounds(job.sources)
+    scenes = plan.find_scenes(transcript, bounds, ctx.style.pacing)
+    pacing = plan.speech_pacing(ctx.style.pacing, scenes)  # leaves the scenes their minimum
+    result: plan.PlanResult | None = None
+    notes: list[str] = []
+    if transcript.words:
+        if ctx.style.llm.enabled:
+            result, notes = _story_plan(folder, transcript, ctx, pacing)
+        if result is None:
+            result = plan.plan_edit(transcript, pacing, ctx.style.captions)
+    result = plan.with_scenes(result, scenes, bounds, transcript, ctx.style.pacing)
     save_artifact(folder, plan.PLAN_FILE, result.plan)
     return notes + result.warnings
 
 
 def _story_plan(
-    folder: Path, transcript: Transcript, ctx: StageContext
+    folder: Path, transcript: Transcript, ctx: StageContext, pacing: PacingStyle
 ) -> tuple[plan.PlanResult | None, list[str]]:
     """Ask the LLM for the hook and story (or reuse its cached answer).
 
@@ -114,7 +131,7 @@ def _story_plan(
     sentences = plan.split_sentences(transcript.words)
     if len(sentences) < 2:
         return None, []  # nothing to choose between
-    system, user = plan.story_prompt(transcript, sentences, style.pacing)
+    system, user = plan.story_prompt(transcript, sentences, pacing)
     model = style.llm.plan_model
     digest = hashlib.sha256("\0".join([model, system, user]).encode()).hexdigest()
     pick: StoryPick | None = None
@@ -138,7 +155,7 @@ def _story_plan(
         except ValidationError:
             return None, [f"The model's hook pick was not in the expected form. {fallback}"]
     try:
-        result = plan.plan_story(transcript, style.pacing, style.captions, pick)
+        result = plan.plan_story(transcript, pacing, style.captions, pick)
     except plan.PickError as err:
         return None, [f"The model's hook pick can't be used: {err} {fallback}"]
     if fresh:
@@ -148,16 +165,15 @@ def _story_plan(
 
 
 def _stage_frame(job: Job, ctx: StageContext) -> list[str]:
-    if job.media is None:
-        job.media = ingest.check_input(job)
+    _ensure_media(job)
     folder = ctx.folder(job)
     edit = _load(folder, plan.PLAN_FILE, EditPlan, "plan")
-    result = frame.plan_framing(
-        job.media, Path(job.source_path), edit, ctx.style.framing, ctx.style.safe_zone,
+    framing, warnings = frame.plan_job_framing(
+        job.sources, clip_bounds(job.sources), edit, ctx.style.framing, ctx.style.safe_zone,
         make_face_detector(ctx.style),
     )
-    save_artifact(folder, frame.FRAMING_FILE, result.framing)
-    return result.warnings
+    save_artifact(folder, frame.FRAMING_FILE, framing)
+    return warnings
 
 
 def output_path(job: Job, ctx: StageContext) -> Path:
@@ -165,9 +181,10 @@ def output_path(job: Job, ctx: StageContext) -> Path:
 
 
 def _stage_render(job: Job, ctx: StageContext) -> list[str]:
+    _ensure_media(job)
     folder = ctx.folder(job)
     edit = _load(folder, plan.PLAN_FILE, EditPlan, "plan")
-    framing = _load(folder, frame.FRAMING_FILE, Framing, "frame")
+    framing = _load(folder, frame.FRAMING_FILE, JobFraming, "frame")
     kept = job.output_format
     fmt, notes = render.output_format(
         ctx.style, job.media,
@@ -177,8 +194,8 @@ def _stage_render(job: Job, ctx: StageContext) -> list[str]:
     if not ctx.preview:
         job.output_format = fmt
     result = render.render(
-        folder, Path(job.source_path), edit, framing, ctx.style, output_path(job, ctx),
-        ctx.preview, fmt=fmt,
+        folder, job.sources, edit, framing, ctx.style, output_path(job, ctx), ctx.preview,
+        fmt=fmt,
     )
     job.output = result.output
     return (notes if not ctx.preview else []) + result.warnings
@@ -308,13 +325,14 @@ def _should_ask(ctx: StageContext, watching: bool) -> bool:
         and _is_terminal()
 
 
-def make_reel(video: Path, args: argparse.Namespace, new_version: bool = False,
-              watching: bool = False) -> int:
-    """Make (or finish) the Reel for one recording. Shared by `run` and `watch`."""
+def make_reel(video: Path | list[Path], args: argparse.Namespace, new_version: bool = False,
+              watching: bool = False, name: str | None = None) -> int:
+    """Make (or finish) the Reel for one recording, or for clips joined in order.
+    Shared by `run` and `watch`."""
     jobs_root: Path = args.jobs_dir
     try:
         ctx = _context(args, args.mood)
-        result = ingest.create_job(video, jobs_root, new_version=new_version)
+        result = ingest.create_job(video, jobs_root, new_version=new_version, name=name)
         if result.resumed and args.mood is None and result.job.mood:
             ctx = _context(args, result.job.mood)  # an unfinished job keeps its mood
     except StageError as err:
@@ -351,7 +369,9 @@ def make_reel(video: Path, args: argparse.Namespace, new_version: bool = False,
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    return make_reel(Path(args.video), args, new_version=args.new_version)
+    videos = [Path(v) for v in args.video]
+    return make_reel(videos[0] if len(videos) == 1 else videos, args,
+                     new_version=args.new_version)
 
 
 # Replaced in tests, so a watch session needs no real waiting.
@@ -361,16 +381,28 @@ _sleep: Callable[[float], None] = time.sleep
 
 def _put_away(video: Path, done_dir: Path, jobs_root: Path) -> None:
     """Move a finished recording into the done folder; jobs that read it follow it there."""
-    old = str(video.resolve())
+    old = video.resolve()
     try:
-        moved = move_to_done(video, done_dir)
+        moved = move_to_done(video, done_dir).resolve()
     except OSError as err:
         print(f"  Couldn't move {video.name} to {done_dir.name}/ ({err.strerror or err}); "
               "it stays where it is.")
         return
+
+    def follow(path: str) -> str:
+        p = Path(path)
+        if p == old:
+            return str(moved)
+        if p.is_relative_to(old):  # a clip inside a moved folder
+            return str(moved / p.relative_to(old))
+        return path
+
     for job in list_jobs(jobs_root):
-        if job.source_path == old:
-            job.source_path = str(moved.resolve())
+        paths = [job.source_path, *(c.path for c in job.sources)]
+        if any(follow(p) != p for p in paths):
+            job.source_path = follow(job.source_path)
+            for clip in job.sources:
+                clip.path = follow(clip.path)
             save_job(jobs_root, job)
     print(f"  Moved to {done_dir.name}/{moved.name}")
 
@@ -385,7 +417,8 @@ def cmd_watch(args: argparse.Namespace) -> int:
     except StageError as err:
         print(f"Can't start: {err}", file=sys.stderr)
         return 1
-    watcher = FolderWatcher(folder, settings.settle_s, clock=_clock)
+    skip = (settings.done_folder,) if settings.done_folder else ()
+    watcher = FolderWatcher(folder, settings.settle_s, clock=_clock, skip=skip)
     if args.once:
         print(f"Making Reels from the recordings in {folder}.")
     else:
@@ -396,7 +429,12 @@ def cmd_watch(args: argparse.Namespace) -> int:
             for video in watcher.poll():
                 print(f"\n{video.name}:")
                 try:
-                    code = make_reel(video, args, watching=True)
+                    if video.is_dir():  # a subfolder of clips makes one Reel
+                        clips = videos_in(video)
+                        print(f"  {len(clips)} clip(s): " + ", ".join(c.name for c in clips))
+                        code = make_reel(clips, args, watching=True, name=video.name)
+                    else:
+                        code = make_reel(video, args, watching=True)
                 except Exception as err:  # the job is saved as needs_attention; keep watching
                     print(f"  Failed unexpectedly: {err!r}. See: reelbox status")
                     code = 1
@@ -430,8 +468,9 @@ def cmd_rerun(args: argparse.Namespace) -> int:
         if args.from_stage in ("frame", "render"):
             print("  Pacing and captions change only from the plan stage: --from plan")
     job.mood = ctx.style.mood
-    if not Path(job.source_path).is_file():
-        print(f"The recording for {job.id} is gone: {job.source_path}", file=sys.stderr)
+    missing = [c.path for c in job.sources if not Path(c.path).is_file()]
+    if missing:
+        print(f"The recording for {job.id} is gone: {missing[0]}", file=sys.stderr)
         return 1
     return _report(run_pipeline(job, ctx, from_stage=args.from_stage))
 
@@ -475,7 +514,7 @@ def _score(job_id: str, jobs_root: Path, args: argparse.Namespace, label: str,
     if sheet and job.output is not None:
         files = evaluate.load_files(folder)
         fps = evaluate.reel_shape(job, style)[2]
-        segments = render.snap_segments(files.plan.segments, fps)
+        segments = render.snap_segments(files.plan.segments, fps, clip_bounds(job.sources))
         evaluate.contact_sheet(
             Path(job.output.path), evaluate.cut_times(segments),
             sum(s.duration for s in segments), fps, style.eval,
@@ -558,7 +597,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     run = sub.add_parser("run", help="make a Reel from a recording")
-    run.add_argument("video")
+    run.add_argument("video", nargs="+",
+                     help="a recording, or several clips joined into one Reel in this order")
     run.add_argument("--new-version", action="store_true",
                      help="make a new version even if this recording was already done")
     run.add_argument("--preview", action="store_true",

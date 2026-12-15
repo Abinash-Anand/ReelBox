@@ -37,11 +37,11 @@ small fixes don't.
 - [x] Checks: sizes, fps, A/V sync at 60, captions and safe zones at the same relative place (`av_sync` is also a hard check in `reelbox eval`). Hackathon clip at 4K/source and 1080p/source: 9/9 hard checks.
 
 ## Phase 4: Multi-clip and general video → `docs/features/multi-clip.md`
-- [ ] Contract: `SourceClip` list on `Job`, a joined source timeline; `Segment.kind` (`speech` / `scene`).
-- [ ] Ingest and transcribe several clips; `timeline.py` maps joined time to (clip, local time).
-- [ ] Plan keeps speechless stretches as scenes (per-mood holds), never silence-trimmed.
-- [ ] Frame per clip; no-face and distant-face fallbacks (steady centre or slow drift, no hunting).
-- [ ] Render joins clips of different sizes, fps and rotations.
+- [x] Contract: `SourceClip` list on `Job` (old jobs migrate on load), a joined source timeline; `Segment.kind` (`speech` / `scene`); `JobFraming` (one `Framing` per clip; old files load as one clip).
+- [x] Ingest and transcribe several clips (one Whisper pass over the joined audio, silence for clips without sound); `timeline.py` maps joined time to (clip, local time).
+- [x] Plan keeps speechless stretches as scenes (`pacing.scenes`: `speechless_clips` default, `clip_edges` for scenery moods; `scene_min_s`–`scene_max_s`), never silence-trimmed; speech budget leaves scenes their minimum; scenes shrink evenly over the limit; captions end before a scene.
+- [x] Frame per clip; faces under `framing.min_face_px` ignored (steady centre; drift comes with Phase 5); clips not in the plan skip face search.
+- [x] Render joins clips of different sizes, fps and rotations (one crop/zoom chain per piece, scaled before the join); silent clips get silence. Real check: hackathon parts 1 and 3 + generated scenery -> 26.4 s Reel, 9/9 hard checks.
 
 ## Phase 5: Themes → `docs/features/themes.md`
 - [ ] Contract: `MotionStyle`, `TransitionStyle`, `GraphicsStyle`; caption accents.

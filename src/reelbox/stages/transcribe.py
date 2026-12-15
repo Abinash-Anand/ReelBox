@@ -88,16 +88,19 @@ def merge_echoes(words: list[Word], style: TranscriptionStyle) -> list[Word]:
 
 
 def transcribe(
-    job_dir: Path, source: Path, style: TranscriptionStyle, backend: Transcriber
+    job_dir: Path, source: Path | list[tuple[Path, float, bool]], style: TranscriptionStyle,
+    backend: Transcriber,
 ) -> TranscribeResult:
-    wav = media.extract_audio(source, job_dir / AUDIO_FILE)
+    """Transcribe one recording, or clips joined as (path, length, has audio): word times are
+    then on the joined timeline. No speech is not an error: scenery clips have none."""
+    clips = source if isinstance(source, list) else None
+    if clips is None:
+        assert isinstance(source, Path)
+        wav = media.extract_audio(source, job_dir / AUDIO_FILE)
+    else:
+        wav = media.extract_joined_audio(clips, job_dir / AUDIO_FILE)
     samples, rate = media.load_pcm16(wav)
     out = backend.transcribe(samples, rate)
-    if not out.words:
-        raise StageError(
-            f"No speech found in {source.name}.",
-            "Check the microphone was on and close enough, then record again.",
-        )
     transcript = Transcript(
         language=out.language,
         language_probability=out.language_probability,
@@ -107,7 +110,9 @@ def transcribe(
         words=merge_echoes(out.words, style),
     )
     warnings = []
-    if transcript.language not in style.languages:
+    if not transcript.words:
+        warnings.append("No speech found, so the Reel is made from the picture only.")
+    elif transcript.language not in style.languages:
         allowed = ", ".join(style.languages)
         warnings.append(
             f"Detected language '{transcript.language}', not one of yours ({allowed}). "

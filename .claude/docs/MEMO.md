@@ -33,6 +33,9 @@ Add an entry only after it has been run and seen to work. Format: `[area] sympto
 - [render] fixture Reel (3 short segments of a steady tone) came out −10.9 LUFS, retries couldn't fix it -> `measure_loudness` cut the audio with fade 0, and afade reads d=0 as unset = 44100-sample (1 s) fades, so the measuring pass was ~3 dB too quiet on short segments -> measure with the render's own fades; `_audio_chain` leaves afade out below 0.1 ms.
 - [render] `--fps source` on the phone hackathon clip gave 59.871 fps -> ffprobe avg_frame_rate of a variable-rate phone recording is the average (nb_frames/duration), not the nominal 59.94 -> snap to `render.standard_fps` within 1% (60000/1001 via `media.frame_rate`).
 - [render] 4K render of the 42 s hackathon Reel takes ~3 min 15 s on this CPU (1080p ~50 s); the 4K tests use preset ultrafast.
+- [render] silent clip Reel failed ("aac Qavg: nan") -> two-pass loudnorm fed the stats of digital silence (-70 LUFS gate, -inf peak) outputs NaN -> skip levelling when every cut is silent or the measured I is at the absolute gate (`media.is_silent`); the loudness check is skipped with a warning.
+- [plan] multi-clip: a 0.4 s "speech" flash of the next clip -> Whisper's last word of a clip cut mid-word ran past the clip end, so the split-off padding overlapped a word -> a word belongs to the piece holding its midpoint (`plan._has_word`).
+- [render] multi-clip refactor (pieces per clip, cut audio per clip with 48 kHz resample) re-rendered the hackathon Reel with every metric the same except TP -1.47 -> -1.43 (still under -1).
 
 ## Tuning log
 | Date | Parameter | From -> to | Score (train / held-out) | Kept? |

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from reelbox import media
-from reelbox.contracts import Job, JobStatus, MediaInfo, StageError
+from reelbox.contracts import Job, JobStatus, MediaInfo, SourceClip, StageError
 from reelbox.store import jobs_for_hash
 
 MIN_DURATION_S = 5.0
@@ -30,48 +30,79 @@ def file_hash(path: Path) -> str:
     return digest.hexdigest()
 
 
-def create_job(source: Path, jobs_root: Path, new_version: bool = False) -> IngestResult:
-    """Find or make the job for `source`. Doesn't write anything; the caller saves the job."""
+def _check_file(source: Path) -> None:
     if not source.exists():
         raise StageError(f"Can't find {source}.", "Check the path and the file name.")
     if not source.is_file():
-        raise StageError(f"{source} is a folder, not a video file.", "Pass one video file.")
+        raise StageError(f"{source} is a folder, not a video file.", "Pass video files.")
     if source.suffix.lower() not in VIDEO_SUFFIXES:
         allowed = ", ".join(sorted(VIDEO_SUFFIXES))
         raise StageError(f"{source.name} doesn't look like a video.", f"Supported: {allowed}.")
 
-    digest = file_hash(source)
+
+def joined_hash(hashes: list[str]) -> str:
+    """A job's identity: the clip's own hash, or a hash of the clip hashes in order."""
+    if len(hashes) == 1:
+        return hashes[0]
+    return hashlib.sha256("\n".join(hashes).encode()).hexdigest()
+
+
+def create_job(
+    source: Path | list[Path], jobs_root: Path, new_version: bool = False,
+    name: str | None = None,
+) -> IngestResult:
+    """Find or make the job for one recording or several clips joined in the given order.
+
+    Doesn't write anything; the caller saves the job.
+    """
+    paths = [source] if isinstance(source, Path) else list(source)
+    if not paths:
+        raise StageError("No video given.", "Pass one or more video files.")
+    for path in paths:
+        _check_file(path)
+    hashes = [file_hash(path) for path in paths]
+    digest = joined_hash(hashes)
+    clips = [SourceClip(path=str(p.resolve()), name=p.stem, hash=h)
+             for p, h in zip(paths, hashes, strict=True)]
     existing = jobs_for_hash(jobs_root, digest)
     latest = existing[-1] if existing else None
 
     if latest is not None and not new_version:
         if latest.status is JobStatus.DONE:
             return IngestResult(job=latest, duplicate_of=latest)
-        latest.source_path = str(source.resolve())
+        latest.source_path = clips[0].path
+        for old, new in zip(latest.sources, clips, strict=False):
+            old.path = new.path  # the clips may have moved since
         return IngestResult(job=latest, resumed=True)
 
     version = (latest.version + 1) if latest else 1
+    if name is None:
+        name = paths[0].stem if len(paths) == 1 else f"{paths[0].stem}+{len(paths) - 1}"
     job = Job(
         id=f"{digest[:12]}-v{version}",
-        source_path=str(source.resolve()),
-        source_name=source.stem,
+        source_path=clips[0].path,
+        source_name=name,
         source_hash=digest,
         version=version,
+        sources=clips,
     )
     return IngestResult(job=job)
 
 
 def check_input(job: Job) -> MediaInfo:
-    """Probe the source and refuse inputs no later stage can use."""
-    info = media.probe(Path(job.source_path))
-    if not info.has_audio:
+    """Probe every clip and refuse inputs no later stage can use. Returns the first clip's info.
+
+    Clips without sound are fine (scenery); the joined length must reach MIN_DURATION_S.
+    """
+    for clip in job.sources:
+        clip.media = media.probe(Path(clip.path))
+    total = sum(c.media.duration_s for c in job.sources if c.media)
+    if total < MIN_DURATION_S:
+        what = job.source_name if len(job.sources) == 1 else "The clips together"
         raise StageError(
-            f"{job.source_name} has no audio track.",
-            "ReelBox edits by what you say; record with sound and try again.",
+            f"{what} {'is' if len(job.sources) == 1 else 'are'} only {total:.1f} s long.",
+            f"Use at least {MIN_DURATION_S:.0f} s of video.",
         )
-    if info.duration_s < MIN_DURATION_S:
-        raise StageError(
-            f"{job.source_name} is only {info.duration_s:.1f} s long.",
-            f"Use a recording of at least {MIN_DURATION_S:.0f} s.",
-        )
-    return info
+    first = job.sources[0].media
+    assert first is not None
+    return first

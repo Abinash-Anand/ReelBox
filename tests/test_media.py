@@ -48,9 +48,9 @@ def test_cut_audio_measures_as_loud_as_the_whole_steady_tone(
     # Short segments of a steady tone are as loud as the whole tone. A zero fade once
     # meant afade's 1 s default, which made the measurement 3 dB too quiet.
     whole = media.measure_loudness(clips["ok"], tmp_path)
-    cuts = [(0.2, 1.2), (1.5, 2.7), (3.0, 4.4)]
+    cuts = [media.Cut(clips["ok"], s, e) for s, e in [(0.2, 1.2), (1.5, 2.7), (3.0, 4.4)]]
     for fade in (0.0, 0.012):
-        cut = media.measure_loudness(clips["ok"], tmp_path, cuts, fade_s=fade)
+        cut = media.measure_cuts(cuts, tmp_path, fade)
         assert cut.integrated == pytest.approx(whole.integrated, abs=0.3)
 
 
