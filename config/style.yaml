@@ -1,0 +1,9 @@
+# ReelBox style guide. Every look and pacing number lives here, not in code.
+# Moods in config/presets/ override parts of this file (from M3).
+
+transcription:
+  model: small          # faster-whisper size: tiny, base, small, medium, large-v3
+  device: auto          # auto, cpu or cuda
+  compute_type: int8    # int8 is fast on CPU; float16 on a GPU
+  languages: [en, de]   # languages you record in; others get a warning
+  beam_size: 5

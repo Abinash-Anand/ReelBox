@@ -1,7 +1,10 @@
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
-from reelbox.contracts import Job, JobStatus, MediaInfo, StageError
+from reelbox.config import load_style
+from reelbox.contracts import Job, JobStatus, MediaInfo, StageError, Transcript, Word
 
 HASH = "a" * 64
 
@@ -33,3 +36,30 @@ def test_stage_error_carries_message_and_hint() -> None:
     err = StageError("No audio track.", "Record with the microphone on.")
     assert err.message == "No audio track."
     assert "microphone" in str(err)
+
+
+def _word(text: str, start: float, end: float) -> dict[str, object]:
+    return {"text": text, "start": start, "end": end, "probability": 0.9}
+
+
+def _transcript(*words: dict[str, object]) -> Transcript:
+    return Transcript(
+        language="en", language_probability=0.9, duration_s=2, backend="fake", model="m",
+        words=[Word.model_validate(w) for w in words],
+    )
+
+
+def test_transcript_keeps_words_in_order() -> None:
+    assert _transcript(_word("Hi", 0, 0.3), _word("there.", 0.3, 0.7)).text == "Hi there."
+    with pytest.raises(ValidationError):
+        _transcript(_word("b", 1, 1.2), _word("a", 0, 0.2))
+
+
+def test_word_must_not_end_before_it_starts() -> None:
+    with pytest.raises(ValidationError):
+        Word.model_validate(_word("x", 1.0, 0.5))
+
+
+def test_style_file_loads() -> None:
+    style = load_style(Path("config/style.yaml"))
+    assert style.transcription.languages == ["en", "de"]
