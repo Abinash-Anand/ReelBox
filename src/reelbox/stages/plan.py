@@ -138,10 +138,10 @@ def build_captions(
 
     # Don't leave one word alone at the end of a sentence: take the word before it along.
     for g in range(1, len(groups)):
-        prev, cur = groups[g - 1], groups[g]
-        if (len(cur) == 1 and len(prev) >= 3 and not ends_sentence(words[prev[-1]])
-                and _fits(words, [prev[-1], *cur], style)):
-            groups[g - 1], groups[g] = prev[:-1], [prev[-1], *cur]
+        before, here = groups[g - 1], groups[g]
+        if (len(here) == 1 and len(before) >= 3 and not ends_sentence(words[before[-1]])
+                and _fits(words, [before[-1], *here], style)):
+            groups[g - 1], groups[g] = before[:-1], [before[-1], *here]
 
     def shown(g: int) -> float:
         start = words[groups[g][0]].start
