@@ -98,6 +98,8 @@ class Job(BaseModel):
     output: Output | None = None
     mood: str | None = None  # preset from config/presets/; None = the plain style guide
     title: str | None = None  # title card text (--title); None = no title card
+    length_s: float | None = Field(default=None, gt=0)  # --length: replaces pacing.max_length_s
+    brief: str | None = None  # --brief: what to focus on and the vibe, given to the story model
     output_format: OutputFormat | None = None  # None (older jobs): the style's default
     # The clips, in order. source_path / media describe the first; source_hash covers all.
     sources: list[SourceClip] = Field(default_factory=list)

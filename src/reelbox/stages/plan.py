@@ -266,14 +266,18 @@ PICK_FILE = "llm_pick.json"
 LONG_SENTENCE_WORDS = 40
 
 STORY_SYSTEM = """You edit talking-head recordings into short vertical videos (Instagram Reels).
-You get the transcript split into numbered sentences, each with its length in seconds.
+You get the transcript split into numbered sentences, each with its length in seconds
+as it will play (pauses already shortened).
 Choose:
 - "hook": 1 or 2 consecutive sentences that grab attention in the first seconds: a bold
   claim, a surprising fact, a question or a strong result. They are moved to the very start.
 - "keep": the sentences that tell the clearest, strongest story after the hook, in their
   given order. Leave out false starts, repeats, tangents and small talk. Do not list the
   hook sentences again.
-Hook plus kept sentences must add up to at most {max_s:.0f} seconds.
+Hook plus kept sentences must add up to at most {max_s:.0f} seconds. Use the time: aim for
+{min_s:.0f} to {max_s:.0f} seconds when there is enough good material.
+If the creator gives a brief, choose the hook and sentences that fit it best; the brief
+never lets you exceed the length or rewrite the text.
 Never rewrite the text; only choose sentence numbers.
 Answer with JSON only, no other text:
 {{"hook": [numbers], "keep": [numbers], "reason": "one short sentence"}}"""
@@ -314,17 +318,36 @@ def split_sentences(words: list[Word]) -> list[list[int]]:
 
 
 def story_prompt(
-    transcript: Transcript, sentences: list[list[int]], pacing: PacingStyle
+    transcript: Transcript, sentences: list[list[int]], pacing: PacingStyle,
+    brief: str | None = None,
 ) -> tuple[str, str]:
-    """System and user messages asking for a StoryPick. Only transcript text is sent."""
+    """System and user messages asking for a StoryPick, with the creator's brief if any."""
     fillers = set(find_fillers(transcript, pacing))
     words = transcript.words
-    lines = [f"Language: {transcript.language}", "Sentences:"]
+    lines = [f"Language: {transcript.language}"]
+    if brief:
+        lines.append(f"Creator's brief: {brief}")
+    lines.append("Sentences:")
     for n, sent in enumerate(sentences):
-        text = " ".join(words[i].text for i in sent if i not in fillers) or "(filler only)"
-        length = words[sent[-1]].end - words[sent[0]].start
+        kept = [i for i in sent if i not in fillers]
+        text = " ".join(words[i].text for i in kept) or "(filler only)"
+        length = _played_length(transcript, kept, pacing)
         lines.append(f"[{n}] ({length:.1f} s) {text}")
-    return STORY_SYSTEM.format(max_s=pacing.max_length_s), "\n".join(lines)
+    system = STORY_SYSTEM.format(max_s=pacing.max_length_s,
+                                 min_s=pacing.max_length_s * STORY_FILL)
+    return system, "\n".join(lines)
+
+
+STORY_FILL = 0.8  # the model is asked to fill at least this share of the length
+
+
+def _played_length(transcript: Transcript, kept: list[int], pacing: PacingStyle) -> float:
+    """How long these words play once cut (pauses shortened, padding added)."""
+    if not kept:
+        return 0.0
+    words = transcript.words
+    others = set(range(len(words))) - set(kept)
+    return output_duration(build_segments(words, kept, others, pacing, transcript.duration_s))
 
 
 def _separate(
@@ -387,17 +410,24 @@ def plan_story(
         )
     warnings: list[str] = []
     dropped_story: list[int] = []
-    while True:
-        hook_cut, story_segments = _separate(hook_segments, segments_for(keep_ids))
-        total = output_duration(hook_cut) + output_duration(story_segments)
-        if total <= pacing.max_length_s or not keep_ids:
-            hook_segments = hook_cut
-            break
-        dropped_story.insert(0, keep_ids.pop())
+
+    def total_for(ids: list[int]) -> float:
+        hook_cut, story = _separate(hook_segments, segments_for(ids))
+        return output_duration(hook_cut) + output_duration(story)
+
+    while keep_ids and total_for(keep_ids) > pacing.max_length_s:
+        # Drop the one sentence that leaves the Reel fullest within the limit; if no single
+        # sentence is enough, the last one goes and the loop goes on.
+        fits = [(total_for([k for k in keep_ids if k != n]), n) for n in keep_ids]
+        fits = [(t, n) for t, n in fits if t <= pacing.max_length_s]
+        drop = max(fits)[1] if fits else keep_ids[-1]
+        keep_ids.remove(drop)
+        dropped_story.append(drop)
+    hook_segments, story_segments = _separate(hook_segments, segments_for(keep_ids))
     if dropped_story:
         warnings.append(
             f"The model's pick was over the {pacing.max_length_s:.0f} s limit; "
-            f"left out its last {len(dropped_story)} sentence(s)."
+            f"left out {len(dropped_story)} of its sentences."
         )
     hook_kept, story_kept = kept_words(hook_ids), kept_words(keep_ids)
     chunks = build_captions(words, hook_kept, hook_segments, pacing, captions)
@@ -605,8 +635,11 @@ def hook_end(plan: EditPlan) -> int | None:
     return last
 
 
-def plan_transitions(plan: EditPlan, bounds: Bounds, style: TransitionStyle) -> list[Transition]:
-    """Crossfades or dips where the Reel jumps: to another clip, and after a moved hook."""
+def plan_transitions(plan: EditPlan, bounds: Bounds, style: TransitionStyle,
+                     min_caption_s: float = 0.0) -> list[Transition]:
+    """Crossfades or dips where the Reel jumps: to another clip, and after a moved hook.
+    A transition is shortened (or left out) where its overlap would cut the last caption
+    before it under `min_caption_s`."""
     if style.kind == "cut" or style.duration_ms <= 0:
         return []
     segs = plan.segments
@@ -619,8 +652,31 @@ def plan_transitions(plan: EditPlan, bounds: Bounds, style: TransitionStyle) -> 
     head = hook_end(plan)
     if style.after_hook and head is not None and head + 1 in piece_starts(segs, bounds):
         where.add(head)
-    return [Transition(after=i, kind=style.kind, duration_s=style.duration_ms / 1000)
-            for i in sorted(where)]
+    out: list[Transition] = []
+    for i in sorted(where):
+        duration = style.duration_ms / 1000
+        room = _caption_room(plan, i, min_caption_s)
+        if room is not None:
+            duration = min(duration, room)
+        if duration >= MIN_TRANSITION_S:
+            out.append(Transition(after=i, kind=style.kind, duration_s=round(duration, 3)))
+    return out
+
+
+MIN_TRANSITION_S = 0.1  # a shorter crossfade or dip isn't worth it: plain cut
+
+
+def _caption_room(plan: EditPlan, last: int, min_caption_s: float) -> float | None:
+    """How much overlap the last caption before the jump after segment `last` can lose and
+    still show for `min_caption_s` (None: no caption there)."""
+    segs = plan.segments
+    end = to_output(segs, segs[last].end - _EPS) + _EPS
+    starts = [to_output(segs, c.start) for c in plan.captions
+              if any(s.start - _EPS <= c.start < s.end for s in segs[: last + 1])]
+    before = [t for t in starts if t < end]
+    if not before:
+        return None
+    return max(0.0, end - max(before) - min_caption_s)
 
 
 def _key_point(chunk: CaptionChunk) -> bool:
@@ -678,9 +734,10 @@ def plan_accents(plan: EditPlan, bounds: Bounds, style: GraphicsStyle) -> list[A
 
 
 def with_look(plan: EditPlan, bounds: Bounds, transitions: TransitionStyle,
-              graphics: GraphicsStyle) -> EditPlan:
+              graphics: GraphicsStyle, min_caption_s: float = 0.0) -> EditPlan:
     """Add the mood's transitions, key points and caption accents to a finished plan."""
-    plan = plan.model_copy(update={"transitions": plan_transitions(plan, bounds, transitions)})
+    planned = plan_transitions(plan, bounds, transitions, min_caption_s)
+    plan = plan.model_copy(update={"transitions": planned})
     plan.emphasis = plan_emphasis(plan)
     plan.accents = plan_accents(plan, bounds, graphics)
     return plan

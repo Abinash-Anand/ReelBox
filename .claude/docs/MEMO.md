@@ -50,6 +50,9 @@ Add an entry only after it has been run and seen to work. Format: `[area] sympto
 - [transcribe] real wind and steps on the user's Stuttgart walk became words ("Волк", "Thanks for watching!", language 'nn'), so captions showed them and scenes were cut around them; generated noise (brown/pink/white, tiny) does NOT reproduce it -> Whisper fills non-speech -> `transcription.vad: true` (Silero VAD bundled with faster-whisper; no speech found, Reel made from picture). Hackathon talks keep all words; talkB gains a real mumble (-36 dB) in a 1.2 s 'gap'.
 - [render] a speechless Reel was levelled to -14 LUFS, so the wind was as loud as a voice and would fight an Instagram song -> `render.ambient_lufs: -30` for Reels with no captions (`render.audio_style`; eval uses the same target).
 - [render] serene title at 54 px was lost in bright clouds and broke as "Winter evenings in / Stuttgart" -> serene title 84 px with a soft halo (`title_outline_px` 5, `title_blur` 4); `_wrap_title` balances two lines.
+- [plan] `--length 20` on Stuttgart gave 16.6 s -> 5 crossfades of 0.7 s overlap the pieces -> `_stage_plan` grows the scene budget until the length as seen is reached (speech is picked once, so the model isn't asked again).
+- [plan] talk `--length 30` gave 21–23 s and dropped a sentence -> the model saw sentence lengths with uncut pauses -> the prompt gives played lengths and asks for 80–100% of the limit; on overshoot the sentence whose removal leaves the Reel fullest goes (26 s).
+- [plan] a 0.62 s caption ("in deep sleep") before the dip after the hook -> the dip's overlap shortened it -> `plan_transitions` shortens a transition to leave the last caption `min_duration_s`, or makes it a cut.
 
 ## Tuning log
 | Date | Parameter | From -> to | Score (train / held-out) | Kept? |

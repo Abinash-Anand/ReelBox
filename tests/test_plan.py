@@ -221,12 +221,28 @@ def test_bad_picks_are_rejected() -> None:
         plan_story(t, short, CAPTIONS, StoryPick(hook=[2]))
 
 
-def test_story_over_the_limit_drops_its_last_sentences() -> None:
+def test_story_over_the_limit_drops_sentences_to_stay_fullest() -> None:
     t = story()
     limit = PACING.model_copy(update={"max_length_s": 5.0})
     result = plan_story(t, limit, CAPTIONS, StoryPick(hook=[2], keep=[0, 1, 3]))
-    assert output_duration(result.plan.segments) <= 5.0
-    assert result.warnings and "left out its last" in result.warnings[0]
+    played = output_duration(result.plan.segments)
+    assert played <= 5.0
+    assert result.warnings and "left out 2 of its sentences" in result.warnings[0]
+    for keep in ([0], [1], [3]):  # no single kept sentence would have filled it more
+        other = plan_story(t, limit, CAPTIONS, StoryPick(hook=[2], keep=keep))
+        if not other.warnings:
+            assert output_duration(other.plan.segments) <= played + 1e-6
+
+
+def test_prompt_gives_played_lengths_and_asks_to_fill() -> None:
+    t = story()
+    sentences = split_sentences(t.words)
+    system, user = story_prompt(t, sentences, PACING, "the news")
+    assert f"aim for\n{PACING.max_length_s * 0.8:.0f} to {PACING.max_length_s:.0f}" in system
+    assert "Creator's brief: the news" in user
+    first = sentences[0]
+    raw = t.words[first[-1]].end - t.words[first[0]].start
+    assert f"[0] ({raw:.1f} s)" not in user or raw < PACING.max_pause_ms / 1000
 
 
 def test_hook_next_to_a_kept_sentence_shares_no_source_time() -> None:
@@ -343,6 +359,27 @@ def test_playful_accents_never_exceed_their_cap_per_minute() -> None:
         assert len(word) >= playful.accent_min_letters or any(c.isdigit() for c in word)
     off = playful.model_copy(update={"accents_per_min": 0})
     assert plan_accents(plan, bounds, off) == []
+
+
+def test_transition_is_shortened_or_dropped_to_keep_the_last_caption_readable() -> None:
+    from reelbox.contracts import CaptionChunk, EditPlan, Segment
+    from reelbox.stages.plan import plan_transitions
+
+    serene = load_style(mood="serene").transitions  # 0.7 s crossfade
+    bounds = [(0.0, 30.0), (30.0, 60.0)]
+
+    def plan_with(caption_start: float) -> EditPlan:
+        return EditPlan(
+            segments=[Segment(start=2, end=8), Segment(start=33, end=39, kind="scene")],
+            captions=[CaptionChunk(start=caption_start, end=7.9, lines=["in deep sleep"],
+                                   word_indices=[0])],
+        )
+
+    [roomy] = plan_transitions(plan_with(5.0), bounds, serene, 0.7)
+    assert roomy.duration_s == 0.7
+    [short] = plan_transitions(plan_with(7.0), bounds, serene, 0.7)
+    assert short.duration_s == 0.3  # 1.0 s shown, 0.7 s must stay
+    assert plan_transitions(plan_with(7.25), bounds, serene, 0.7) == []  # no room: a cut
 
 
 def test_transitions_go_where_the_reel_jumps() -> None:

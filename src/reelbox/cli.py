@@ -7,13 +7,13 @@ import hashlib
 import sys
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
 
 from reelbox import evaluate
-from reelbox.config import load_clip_set, load_style
+from reelbox.config import job_style, load_clip_set, load_style
 from reelbox.contracts import (
     CachedPick,
     EditPlan,
@@ -108,22 +108,37 @@ def _stage_plan(job: Job, ctx: StageContext) -> list[str]:
     bounds = clip_bounds(job.sources)
     scenes = plan.find_scenes(transcript, bounds, ctx.style.pacing)
     pacing = plan.speech_pacing(ctx.style.pacing, scenes)  # leaves the scenes their minimum
-    result: plan.PlanResult | None = None
+    speech: plan.PlanResult | None = None
     notes: list[str] = []
     if transcript.words:
         if ctx.style.llm.enabled:
-            result, notes = _story_plan(folder, transcript, ctx, pacing)
-        if result is None:
-            result = plan.plan_edit(transcript, pacing, ctx.style.captions)
-    result = plan.with_scenes(result, scenes, bounds, transcript, ctx.style.pacing,
+            speech, notes = _story_plan(folder, transcript, ctx, pacing, job.brief)
+        if speech is None:
+            speech = plan.plan_edit(transcript, pacing, ctx.style.captions)
+    target = ctx.style.pacing.max_length_s
+    budget = target
+    for _ in range(LENGTH_PASSES):  # transitions overlap pieces: scenes fill what they take
+        full = ctx.style.pacing.model_copy(update={"max_length_s": budget})
+        result = plan.with_scenes(speech, scenes, bounds, transcript, full,
+                                  ctx.style.captions.min_duration_s)
+        edit = plan.with_look(result.plan, bounds, ctx.style.transitions, ctx.style.graphics,
                               ctx.style.captions.min_duration_s)
-    edit = plan.with_look(result.plan, bounds, ctx.style.transitions, ctx.style.graphics)
+        planned = sum(s.duration for s in edit.segments)
+        seen = output_duration(edit.segments, overlaps(edit.segments, edit.transitions, bounds))
+        if planned < budget - LENGTH_SLACK_S or seen >= target - LENGTH_SLACK_S:
+            break  # all the material is in, or the Reel is as long as asked
+        budget += target - seen
     save_artifact(folder, plan.PLAN_FILE, edit)
     return notes + result.warnings
 
 
+LENGTH_PASSES = 4  # plan passes to fill the length despite transition overlaps
+LENGTH_SLACK_S = 0.3
+
+
 def _story_plan(
-    folder: Path, transcript: Transcript, ctx: StageContext, pacing: PacingStyle
+    folder: Path, transcript: Transcript, ctx: StageContext, pacing: PacingStyle,
+    brief: str | None = None,
 ) -> tuple[plan.PlanResult | None, list[str]]:
     """Ask the LLM for the hook and story (or reuse its cached answer).
 
@@ -133,7 +148,7 @@ def _story_plan(
     sentences = plan.split_sentences(transcript.words)
     if len(sentences) < 2:
         return None, []  # nothing to choose between
-    system, user = plan.story_prompt(transcript, sentences, pacing)
+    system, user = plan.story_prompt(transcript, sentences, pacing, brief)
     model = style.llm.plan_model
     digest = hashlib.sha256("\0".join([model, system, user]).encode()).hexdigest()
     pick: StoryPick | None = None
@@ -225,6 +240,7 @@ def _current_warnings(job: Job) -> list[str]:
 def run_pipeline(job: Job, ctx: StageContext, from_stage: str | None = None) -> Job:
     """Run stages from `from_stage` (default: the first) to the end, saving status as it goes."""
     jobs_root = ctx.jobs_root
+    ctx = replace(ctx, style=job_style(ctx.style, job))
     start = STAGE_NAMES.index(from_stage) if from_stage else 0
     job.status, job.message = JobStatus.RUNNING, ""
     save_job(jobs_root, job)
@@ -327,6 +343,28 @@ def _should_ask(ctx: StageContext, watching: bool) -> bool:
         and _is_terminal()
 
 
+def _seconds(text: str) -> float:
+    """--length: 5 to 180 seconds (0 on rerun goes back to the style's limit)."""
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number of seconds: {text}") from None
+    if value != 0 and not 5 <= value <= 180:
+        raise argparse.ArgumentTypeError("use 5 to 180 seconds")
+    return value
+
+
+def _job_options(job: Job, args: argparse.Namespace) -> None:
+    """--title, --length and --brief win over what the job kept (empty title/brief: none)."""
+    job.title = _title(args, job.title)
+    length: float | None = getattr(args, "length", None)
+    if length is not None:
+        job.length_s = length or None  # --length 0: back to the style's limit
+    brief: str | None = getattr(args, "brief", None)
+    if brief is not None:
+        job.brief = " ".join(brief.split()) or None
+
+
 def _title(args: argparse.Namespace, kept: str | None) -> str | None:
     """--title wins (an empty one removes the title card); else the job keeps its title."""
     given: str | None = getattr(args, "title", None)
@@ -354,7 +392,7 @@ def make_reel(video: Path | list[Path], args: argparse.Namespace, new_version: b
             ctx = _context(args, done.mood)  # the final matches the preview's mood
         same_mood = ctx.style.mood == done.mood
         done.mood = ctx.style.mood
-        done.title = _title(args, done.title)
+        _job_options(done, args)
         if _should_ask(ctx, watching) and not _ask_format(ctx):
             return 130
         print(f"Rendering the final Reel for {done.id} (only a preview existed).")
@@ -370,7 +408,7 @@ def make_reel(video: Path | list[Path], args: argparse.Namespace, new_version: b
                   f"reelbox --mood {args.mood} run --new-version <video>")
         return 0
     result.job.mood = ctx.style.mood
-    result.job.title = _title(args, result.job.title)
+    _job_options(result.job, args)
     if _should_ask(ctx, watching) and not _ask_format(ctx):
         return 130
     if result.resumed:
@@ -480,7 +518,10 @@ def cmd_rerun(args: argparse.Namespace) -> int:
         if args.from_stage in ("frame", "render"):
             print("  Pacing and captions change only from the plan stage: --from plan")
     job.mood = ctx.style.mood
-    job.title = _title(args, job.title)
+    changes_plan = any(getattr(args, k, None) is not None for k in ("length", "brief"))
+    _job_options(job, args)
+    if changes_plan and args.from_stage in ("frame", "render"):
+        print("  --length and --brief change the edit only from the plan stage: --from plan")
     missing = [c.path for c in job.sources if not Path(c.path).is_file()]
     if missing:
         print(f"The recording for {job.id} is gone: {missing[0]}", file=sys.stderr)
@@ -520,7 +561,7 @@ def _score(job_id: str, jobs_root: Path, args: argparse.Namespace, label: str,
         job = load_job(jobs_root, job_id)
     except FileNotFoundError:
         raise StageError(f"No job called {job_id}.", "List jobs with: reelbox status") from None
-    style = load_style(args.style, args.mood or job.mood)
+    style = job_style(load_style(args.style, args.mood or job.mood), job)
     folder = job_dir(jobs_root, job.id)
     report = evaluate.evaluate(job, folder, style, label)
     evaluate.save_report(folder, report)
@@ -624,6 +665,10 @@ def build_parser() -> argparse.ArgumentParser:
                      help="output size: 1080p, 2k or 4k (default: render.resolution in the style)")
     run.add_argument("--fps", default=None, choices=list(render.FPS_CHOICES),
                      help="frame rate: 30, 60 or source (default: render.fps in the style)")
+    run.add_argument("--length", type=_seconds, default=None,
+                     help="target length in seconds, e.g. 30 (default: pacing.max_length_s)")
+    run.add_argument("--brief", default=None,
+                     help="what to focus on and the vibe, e.g. \"the demo, inspiring\"")
     run.add_argument("--title", default=None,
                      help="title card shown at the start, e.g. \"Stuttgart in winter\"")
     run.set_defaults(func=cmd_run)
@@ -641,6 +686,10 @@ def build_parser() -> argparse.ArgumentParser:
                      help="frame rate: 30, 60 or source (default: render.fps in the style)")
     rerun.add_argument("--title", default=None,
                        help="change the title card (\"\" removes it); --from render is enough")
+    rerun.add_argument("--length", type=_seconds, default=None,
+                     help="change the target length (0: the style's limit); needs --from plan")
+    rerun.add_argument("--brief", default=None,
+                     help="what to focus on and the vibe, e.g. \"the demo, inspiring\"")
     rerun.set_defaults(func=cmd_rerun)
 
     watch = sub.add_parser("watch", help="make a Reel from each new recording in a folder")
@@ -655,6 +704,10 @@ def build_parser() -> argparse.ArgumentParser:
                      help="output size: 1080p, 2k or 4k (default: render.resolution in the style)")
     watch.add_argument("--fps", default=None, choices=list(render.FPS_CHOICES),
                      help="frame rate: 30, 60 or source (default: render.fps in the style)")
+    watch.add_argument("--length", type=_seconds, default=None,
+                     help="target length in seconds, e.g. 30 (default: pacing.max_length_s)")
+    watch.add_argument("--brief", default=None,
+                     help="what to focus on and the vibe, e.g. \"the demo, inspiring\"")
     watch.set_defaults(func=cmd_watch)
 
     ev = sub.add_parser("eval", help="score a finished job (or a tuning set) for tuning")

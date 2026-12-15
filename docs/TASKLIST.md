@@ -66,8 +66,8 @@ video, audio models); the laptop (RTX 3050 Ti 4 GB, 16 GB RAM) does only what GW
 
 ## Phase 7: First real Reel and the user's controls
 - [~] Make a Reel from the user's clips with today's version (done: Stuttgart, 6 clips, serene); the user compares it with their CapCut edit; gaps go in MEMO.
-- [ ] `--length <s>`: target length on run/rerun/watch.
-- [ ] `--brief "..."`: focus and vibe in the user's words, sent to the story model.
+- [x] `--length <s>`: target length on run/rerun/watch (counts transition overlaps; the model sees played sentence lengths and is asked to fill 80–100%).
+- [x] `--brief "..."`: focus and vibe in the user's words, sent to the story model (a new brief asks again; the same one reuses the saved answer).
 
 ## Phase 8: GWDG as the AI backend
 - [ ] Find the GWDG transcription models (`/v1/audio/transcriptions` exists) and compare them with local Whisper medium on EN and DE; keep local as the fallback.

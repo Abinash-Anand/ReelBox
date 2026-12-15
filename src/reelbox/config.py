@@ -8,7 +8,7 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
-from reelbox.contracts import ClipSet, StageError, Style
+from reelbox.contracts import ClipSet, Job, StageError, Style
 
 # Works for the repo checkout and editable installs: <repo>/config/style.yaml.
 DEFAULT_STYLE_PATH = Path(__file__).resolve().parents[2] / "config" / "style.yaml"
@@ -86,3 +86,11 @@ def load_clip_set(path: Path) -> ClipSet:
         raise StageError(
             f"The tuning set {path.name} has a problem: {err}", "Fix the file."
         ) from err
+
+
+def job_style(style: Style, job: Job) -> Style:
+    """The style for one job: its --length replaces the style's length limit."""
+    if job.length_s is None:
+        return style
+    pacing = style.pacing.model_copy(update={"max_length_s": job.length_s})
+    return style.model_copy(update={"pacing": pacing})
