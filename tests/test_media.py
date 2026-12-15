@@ -27,3 +27,16 @@ def test_fps_parses_fractions() -> None:
     assert media._fps("30000/1001") == pytest.approx(29.97, abs=0.01)
     assert media._fps("0/0") == 0.0
     assert media._fps(None) == 0.0
+
+
+def test_extract_audio_makes_16k_mono_samples(clips: dict[str, Path], tmp_path: Path) -> None:
+    wav = media.extract_audio(clips["ok"], tmp_path / "a" / "audio.wav")
+    samples, rate = media.load_pcm16(wav)
+    assert rate == 16_000
+    assert len(samples) / rate == pytest.approx(6.0, abs=0.1)
+    assert samples.dtype.name == "float32" and float(abs(samples).max()) <= 1.0
+
+
+def test_extract_audio_reports_failure(clips: dict[str, Path], tmp_path: Path) -> None:
+    with pytest.raises(StageError, match="Couldn't extract audio"):
+        media.extract_audio(clips["silent"], tmp_path / "audio.wav")

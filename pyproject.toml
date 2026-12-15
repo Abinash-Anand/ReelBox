@@ -6,10 +6,12 @@ build-backend = "setuptools.build_meta"
 name = "reelbox"
 version = "0.1.0"
 description = "Personal short-video studio: raw talking-head recordings in, captioned vertical Reels out."
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = [
   "pydantic>=2.6",
   "pyyaml>=6",
+  "numpy>=1.26",
+  "faster-whisper>=1.1",
 ]
 
 [project.optional-dependencies]
@@ -23,6 +25,8 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-m 'not slow'"
+markers = ["slow: downloads or runs a real model; run with: pytest -m slow"]
 pythonpath = ["src"]
 
 [tool.ruff]
@@ -33,6 +37,10 @@ src = ["src", "tests"]
 select = ["E", "F", "I", "B", "UP"]
 
 [tool.mypy]
-python_version = "3.11"
+python_version = "3.12"
 strict = true
 mypy_path = "src"
+
+[[tool.mypy.overrides]]
+module = ["faster_whisper", "faster_whisper.*"]
+ignore_missing_imports = true

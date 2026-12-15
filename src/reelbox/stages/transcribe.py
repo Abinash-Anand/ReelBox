@@ -1,0 +1,133 @@
+"""Stage 2: speech to words with start and end times (jobs/<id>/transcript.json)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
+
+import numpy as np
+from numpy.typing import NDArray
+
+from reelbox import media
+from reelbox.contracts import StageError, Transcript, TranscriptionStyle, Word
+from reelbox.store import save_artifact
+
+AUDIO_FILE = "audio.wav"
+TRANSCRIPT_FILE = "transcript.json"
+
+
+@dataclass
+class BackendOutput:
+    language: str
+    language_probability: float
+    words: list[Word]
+
+
+class Transcriber(Protocol):
+    name: str
+    model: str
+
+    def transcribe(self, samples: NDArray[np.float32], sample_rate: int) -> BackendOutput: ...
+
+
+@dataclass
+class TranscribeResult:
+    transcript: Transcript
+    warnings: list[str] = field(default_factory=list)
+
+
+def clean_words(raw: list[tuple[str, float, float, float]]) -> list[Word]:
+    """Strip text, drop empty words, keep times in order and inside each word's bounds."""
+    words: list[Word] = []
+    for text, start, end, prob in raw:
+        text = text.strip()
+        if not text:
+            continue
+        start = max(start, words[-1].start if words else 0.0, 0.0)
+        end = max(end, start)
+        words.append(Word(text=text, start=start, end=end, probability=min(max(prob, 0.0), 1.0)))
+    return words
+
+
+def transcribe(
+    job_dir: Path, source: Path, style: TranscriptionStyle, backend: Transcriber
+) -> TranscribeResult:
+    wav = media.extract_audio(source, job_dir / AUDIO_FILE)
+    samples, rate = media.load_pcm16(wav)
+    out = backend.transcribe(samples, rate)
+    if not out.words:
+        raise StageError(
+            f"No speech found in {source.name}.",
+            "Check the microphone was on and close enough, then record again.",
+        )
+    transcript = Transcript(
+        language=out.language,
+        language_probability=out.language_probability,
+        duration_s=len(samples) / rate,
+        backend=backend.name,
+        model=backend.model,
+        words=out.words,
+    )
+    warnings = []
+    if transcript.language not in style.languages:
+        allowed = ", ".join(style.languages)
+        warnings.append(
+            f"Detected language '{transcript.language}', not one of yours ({allowed}). "
+            "Captions may be wrong; check the transcript."
+        )
+    save_artifact(job_dir, TRANSCRIPT_FILE, transcript)
+    return TranscribeResult(transcript=transcript, warnings=warnings)
+
+
+class FasterWhisperBackend:
+    """Local Whisper via faster-whisper. The model downloads once, on first use."""
+
+    name = "faster-whisper"
+
+    def __init__(self, style: TranscriptionStyle) -> None:
+        self.model = style.model
+        self._style = style
+        self._model: Any = None
+
+    def _load(self) -> Any:
+        if self._model is None:
+            try:
+                from faster_whisper import WhisperModel
+            except ImportError as err:
+                raise StageError(
+                    "faster-whisper isn't installed.", 'Run: pip install -e ".[dev]"'
+                ) from err
+            try:
+                self._model = WhisperModel(
+                    self.model, device=self._style.device, compute_type=self._style.compute_type
+                )
+            except Exception as err:  # download or model errors come in many types
+                raise StageError(
+                    f"Couldn't load the Whisper model '{self.model}' ({err}).",
+                    "Check your internet connection for the first download, "
+                    "or pick another model in config/style.yaml.",
+                ) from err
+        return self._model
+
+    def transcribe(self, samples: NDArray[np.float32], sample_rate: int) -> BackendOutput:
+        if sample_rate != media.SPEECH_SAMPLE_RATE:
+            raise StageError(f"Audio is {sample_rate} Hz; Whisper needs 16000 Hz.")
+        language = self._style.languages[0] if len(self._style.languages) == 1 else None
+        segments, info = self._load().transcribe(
+            samples,
+            language=language,
+            beam_size=self._style.beam_size,
+            word_timestamps=True,
+            condition_on_previous_text=False,
+        )
+        raw = [
+            (w.word, float(w.start), float(w.end), float(w.probability))
+            for seg in segments
+            for w in (seg.words or [])
+        ]
+        return BackendOutput(
+            language=info.language,
+            language_probability=float(info.language_probability),
+            words=clean_words(raw),
+        )

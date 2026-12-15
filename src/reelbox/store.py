@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from pydantic import BaseModel
+
 from reelbox.contracts import Job, utc_now
 
 JOB_FILE = "job.json"
@@ -47,3 +49,17 @@ def jobs_for_hash(jobs_root: Path, source_hash: str) -> list[Job]:
         (j for j in list_jobs(jobs_root) if j.source_hash == source_hash),
         key=lambda j: j.version,
     )
+
+
+def save_artifact(folder: Path, name: str, model: BaseModel) -> Path:
+    """Write a stage's JSON output (e.g. transcript.json) atomically into a job folder."""
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / name
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    tmp.write_text(model.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, target)
+    return target
+
+
+def load_artifact[ModelT: BaseModel](folder: Path, name: str, model_type: type[ModelT]) -> ModelT:
+    return model_type.model_validate_json((folder / name).read_text(encoding="utf-8"))

@@ -5,8 +5,12 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import wave
 from pathlib import Path
 from typing import Any
+
+import numpy as np
+from numpy.typing import NDArray
 
 from reelbox.contracts import MediaInfo, StageError
 
@@ -78,3 +82,42 @@ def probe(path: Path) -> MediaInfo:
         audio_codec=audio.get("codec_name") if audio else None,
         audio_sample_rate=int(audio["sample_rate"]) if audio and audio.get("sample_rate") else None,
     )
+
+
+SPEECH_SAMPLE_RATE = 16_000
+FFMPEG_AUDIO_TIMEOUT_S = 600
+
+
+def extract_audio(source: Path, target: Path, sample_rate: int = SPEECH_SAMPLE_RATE) -> Path:
+    """Write the source's audio as mono 16-bit PCM WAV at `sample_rate` (what Whisper expects)."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        _require("ffmpeg"), "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
+        "-vn", "-ac", "1", "-ar", str(sample_rate), "-c:a", "pcm_s16le", str(target),
+    ]
+    try:
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=FFMPEG_AUDIO_TIMEOUT_S, check=False
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise StageError(f"Extracting audio from {source.name} took too long.") from exc
+    if result.returncode != 0:
+        detail = result.stderr.strip().splitlines()[-1:] or ["no details"]
+        raise StageError(
+            f"Couldn't extract audio from {source.name} ({detail[0]}).",
+            "Check the file plays and has a sound track.",
+        )
+    return target
+
+
+def load_pcm16(path: Path) -> tuple[NDArray[np.float32], int]:
+    """Read a mono 16-bit WAV into float32 samples in [-1, 1] and its sample rate."""
+    with wave.open(str(path), "rb") as wav:
+        if wav.getsampwidth() != 2 or wav.getnchannels() != 1:
+            raise StageError(
+                f"{path.name} isn't mono 16-bit audio.", "Re-run the transcribe stage."
+            )
+        rate = wav.getframerate()
+        frames = wav.readframes(wav.getnframes())
+    samples = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+    return samples, rate
