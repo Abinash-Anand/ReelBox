@@ -15,7 +15,7 @@ All paths are planned until their milestone is built. Each stage reads the previ
    v  src/reelbox/stages/plan.py :: plan_edit()             (M3 rules built; M5 LLM hook/story)
 [jobs/<id>/edit_plan.json]    schema: EditPlan  (keep ranges, hook, caption chunks, zoom beats)
    |
-   v  src/reelbox/stages/frame.py :: plan_framing()         (M3 centre crop built; M4 face + zooms)
+   v  src/reelbox/stages/frame.py :: plan_framing()         (M4, built: face path, lift, zooms; reads edit_plan.json)
 [jobs/<id>/framing.json]      schema: Framing
    |
    v  src/reelbox/stages/render.py :: render()              (M3, built; writes captions.ass)
@@ -26,15 +26,16 @@ All paths are planned until their milestone is built. Each stage reads the previ
 | Symbol | File | Test |
 | :--- | :--- | :--- |
 | `Job`, `MediaInfo`, `StageRecord`, `StageError`, `Word`, `Transcript`, `Style` (+ `PacingStyle`, `CaptionStyle`, `SafeZone`, `RenderStyle`), `Segment`, `CaptionChunk`, `EditPlan`, `CropBox`, `Framing`, `Output` | `src/reelbox/contracts.py` | `tests/test_contracts.py` |
-| `to_output`, `output_duration` (source -> output time) | `src/reelbox/timeline.py` | `tests/test_plan.py` |
+| `to_output`, `to_source`, `output_duration` (source <-> output time) | `src/reelbox/timeline.py` | `tests/test_plan.py`, `tests/test_geometry.py` |
+| `crop_at`, `face_at`, `zoom_at` (crop box at a source time) | `src/reelbox/geometry.py` | `tests/test_geometry.py` |
 | `load_style` (reads `config/style.yaml`) | `src/reelbox/config.py` | `tests/test_contracts.py` |
 | `create_job`, `check_input`, `IngestResult` | `src/reelbox/stages/ingest.py` | `tests/test_ingest.py` |
-| `probe`, `extract_audio`, `load_pcm16`, `render_reel`, `measure_loudness` (only ffmpeg/ffprobe caller) | `src/reelbox/media.py` | `tests/test_media.py` |
+| `probe`, `extract_audio`, `load_pcm16`, `sample_frames`, `render_reel`, `measure_loudness` (only ffmpeg/ffprobe caller) | `src/reelbox/media.py` | `tests/test_media.py` |
 | `save_job`, `load_job`, `list_jobs`, `jobs_for_hash`, `save_artifact`, `load_artifact` | `src/reelbox/store.py` | via `tests/test_ingest.py`, `tests/test_cli.py` |
 | `transcribe`, `Transcriber`, `FasterWhisperBackend`, `clean_words` | `src/reelbox/stages/transcribe.py` | `tests/test_transcribe.py` (`-m slow`: real Whisper) |
 | `plan_edit`, `build_segments`, `build_captions`, `find_fillers`, `wrap` | `src/reelbox/stages/plan.py` | `tests/test_plan.py` |
-| `plan_framing`, `center_crop`, `upright_size` | `src/reelbox/stages/frame.py` | `tests/test_frame.py` |
-| `render`, `layout_captions`, `write_ass`, `snap_segments`, `safe_box` | `src/reelbox/stages/render.py` | `tests/test_render.py` |
+| `plan_framing`, `FaceDetector`, `YuNetDetector`, `smooth_path`, `lift_scale`, `plan_zooms`, `center_crop` | `src/reelbox/stages/frame.py` | `tests/test_frame.py` (`-m slow`: real YuNet) |
+| `render`, `layout_captions`, `write_ass`, `snap_segments`, `crop_commands`, `zoom_expression` | `src/reelbox/stages/render.py` | `tests/test_render.py` |
 | `LLMClient` (GWDG, OpenAI-compatible) | `src/reelbox/llm.py` | `tests/test_llm.py` |
 | `run_pipeline`, `STAGES`, `StageContext`, `make_transcriber`, `main` (built) | `src/reelbox/cli.py` | `tests/test_cli.py` (fake Whisper) |
 

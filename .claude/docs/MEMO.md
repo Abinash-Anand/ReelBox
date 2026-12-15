@@ -17,6 +17,12 @@ Add an entry only after it has been run and seen to work. Format: `[area] sympto
 - [render] audio/video drift across many cuts -> `select` frame counts round per segment -> `snap_segments` puts cuts on the frame grid; video uses `select`+`setpts=N/(fps*TB)` (no memory build-up), audio `asplit`+`atrim`+`concat`.
 - [render] Preview/final time ratio is 0.38 on tiny synthetic clips (decode dominates) but 0.18 on 60 s grainy 1080p; this container needed ~220 s for that final (`preset: medium`).
 
+- [render] ffmpeg 6.1 hangs forever when `sendcmd` changes a crop's `w`/`h` mid-stream -> filter renegotiation -> crop keeps one size (only x/y commands); zooms use `zoompan` with a `z=` expression of output time `it`, anchored at the face target point.
+- [render] commas inside a filter-graph expression must be written `\,` (Python source `\\,`).
+- [tests] ffmpeg overlay of a still photo with `shortest=1` gives a 1-frame video -> add `-loop 1` before the photo input.
+- [frame] YuNet misses faces under ~25 px at detection width 640 (e.g. OpenCV's messi5.jpg) -> fine for talking heads; slow test uses lena.jpg (fetched at test time, not committed).
+- [commit] a commit went in with mypy errors because the command chain didn't gate on mypy -> always `ruff ... && mypy src && pytest ... && git commit`.
+
 ## Tuning log
 | Date | Parameter | From -> to | Score (train / held-out) | Kept? |
 | :--- | :--- | :--- | :--- | :--- |
