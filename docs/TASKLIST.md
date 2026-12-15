@@ -22,7 +22,7 @@ small fixes don't.
 - [ ] Default branch renamed to `main` (user, GitHub settings).
 
 ## Phase 1: Audio peak fix (SPEC check 5)
-- [ ] True peak ≤ −1 dBTP after AAC encoding. In `media.render_reel`: measure the encoded file; if over, re-encode only the audio with a correction and copy the video stream; at most 2 tries, then a warning. Done when: the hackathon clip and every fixture pass both loudness checks (`tests/test_render.py`, slow test on a quiet fixture).
+- [x] True peak ≤ −1 dBTP after AAC encoding. The render stage measures the encoded file (`settle_loudness`); while either loudness check misses it walks `render.peak_retries` in `style.yaml`, re-encoding only the audio (`media.replace_audio`, video copied), then warns. Hackathon clip: +0.91 → −1.47 dBTP at −14.0 LUFS; `tests/test_render.py` now checks the plain −1 dBTP limit.
 
 ## Phase 2: Tuning harness → `docs/features/tuning-harness.md`
 - [ ] Contract `EvalReport`; `evaluate.py` computes the metrics from a job's files and its Reel.

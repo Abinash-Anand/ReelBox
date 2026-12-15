@@ -71,9 +71,15 @@ render:
   fps: 30
   final:   {width: 1080, height: 1920, crf: 20, preset: medium, scale_flags: lanczos}
   preview: {width: 540, height: 960, crf: 30, preset: ultrafast, scale_flags: fast_bilinear}
-  audio_bitrate: 192k
+  audio_bitrate: 320k      # AAC overshoots peaks less at higher bitrates (MEMO)
   loudness_lufs: -14
-  true_peak_db: -1.0
+  true_peak_db: -1.0       # checked on the encoded file, after AAC
+  loudness_tolerance: 1.0  # integrated loudness may miss loudness_lufs by this much
+  peak_retries:            # if the encoded file peaks too high: re-encode the audio only, in order
+    - {true_peak_db: -1.5, audio_bitrate: 320k}
+    - {true_peak_db: -2.0, audio_bitrate: 320k}
+    - {true_peak_db: -2.0, audio_bitrate: 256k}
+    - {true_peak_db: -2.5, audio_bitrate: 320k}
   loudness_range: 11
   fade_ms: 12
 

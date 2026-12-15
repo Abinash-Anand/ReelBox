@@ -6,6 +6,7 @@ The only stage that maps source time to output time.
 from __future__ import annotations
 
 import shutil
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
@@ -20,6 +21,8 @@ from reelbox.contracts import (
     EditPlan,
     Framing,
     Output,
+    PeakRetry,
+    RenderStyle,
     SafeZone,
     Segment,
     StageError,
@@ -222,6 +225,41 @@ def zoom_expression(framing: Framing, segments: list[Segment]) -> str | None:
     return "1+" + "+".join(terms) if terms else None
 
 
+def level_ok(level: media.LoudnessStats, render: RenderStyle) -> bool:
+    """The finished file meets both loudness checks (SPEC item 5)."""
+    return (
+        level.true_peak <= render.true_peak_db
+        and abs(level.integrated - render.loudness_lufs) <= render.loudness_tolerance
+    )
+
+
+def settle_loudness(
+    measure: Callable[[], media.LoudnessStats],
+    retry: Callable[[PeakRetry], None],
+    render: RenderStyle,
+) -> tuple[media.LoudnessStats, list[str]]:
+    """Check the encoded file; while it misses, re-encode its audio with the next stricter
+    setting. AAC can lift peaks past what loudnorm allowed, by an amount that varies from
+    one setting to the next, so the only reliable check is on the encoded file itself."""
+    level = measure()
+    for step in render.peak_retries:
+        if level_ok(level, render):
+            break
+        retry(step)
+        level = measure()
+    warnings = []
+    if level.true_peak > render.true_peak_db:
+        warnings.append(
+            f"Audio peaks at {level.true_peak:+.1f} dBTP, above the {render.true_peak_db:.0f} dBTP "
+            "limit; loud moments may distort on some phones."
+        )
+    if abs(level.integrated - render.loudness_lufs) > render.loudness_tolerance:
+        warnings.append(
+            f"Audio level is {level.integrated:.1f} LUFS, not {render.loudness_lufs:.0f} LUFS."
+        )
+    return level, warnings
+
+
 def render(
     job_dir: Path,
     source: Path,
@@ -260,6 +298,24 @@ def render(
         render=style.render,
         two_pass_loudness=not preview,
     )
+    if not preview:
+        cut = [(seg.start, seg.end) for seg in segments]
+
+        def reencode(step: PeakRetry) -> None:
+            media.replace_audio(
+                source=source,
+                reel=target,
+                workdir=job_dir,
+                segments=cut,
+                render=style.render,
+                true_peak_db=step.true_peak_db,
+                audio_bitrate=step.audio_bitrate,
+            )
+
+        _, notes = settle_loudness(
+            lambda: media.measure_loudness(target, job_dir), reencode, style.render
+        )
+        warnings += notes
     info = media.probe(target)
     expected = output_duration(segments)
     if abs(info.duration_s - expected) > 0.5:

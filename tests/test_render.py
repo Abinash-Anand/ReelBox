@@ -4,12 +4,22 @@ import pytest
 
 from reelbox import media
 from reelbox.config import load_style
-from reelbox.contracts import CaptionChunk, CropBox, EditPlan, FacePoint, Framing, Segment, Zoom
+from reelbox.contracts import (
+    CaptionChunk,
+    CropBox,
+    EditPlan,
+    FacePoint,
+    Framing,
+    PeakRetry,
+    Segment,
+    Zoom,
+)
 from reelbox.stages.render import (
     crop_commands,
     layout_captions,
     render,
     safe_box,
+    settle_loudness,
     snap_segments,
     write_ass,
 )
@@ -84,7 +94,7 @@ def test_final_render_is_vertical_level_and_cut(speech_clip: Path, tmp_path: Pat
     assert result.output.kind == "final" and result.warnings == []
     level = media.measure_loudness(out, tmp_path)
     assert level.integrated == pytest.approx(STYLE.render.loudness_lufs, abs=1.0)
-    assert level.true_peak <= STYLE.render.true_peak_db + 0.5
+    assert level.true_peak <= STYLE.render.true_peak_db
     assert not list((tmp_path / "out").glob("*.partial*"))
 
 
@@ -132,3 +142,35 @@ def test_hook_first_plan_plays_the_later_part_first(red_then_blue: Path, tmp_pat
     blue_first, red_last = top[0], top[-1]
     assert blue_first[0] > 150 and blue_first[2] < 80
     assert red_last[2] > 150 and red_last[0] < 80
+
+
+def _level(integrated: float, true_peak: float) -> media.LoudnessStats:
+    return media.LoudnessStats(integrated, true_peak, 5.0, -24.0, 0.0)
+
+
+def test_settle_loudness_stops_at_the_first_setting_that_passes() -> None:
+    levels = iter([_level(-14.0, 0.9), _level(-14.0, -0.4), _level(-14.1, -1.3)])
+    tried: list[PeakRetry] = []
+    level, notes = settle_loudness(lambda: next(levels), tried.append, STYLE.render)
+    assert level.true_peak == -1.3 and notes == []
+    assert tried == STYLE.render.peak_retries[:2]
+
+
+def test_settle_loudness_leaves_a_passing_file_alone() -> None:
+    tried: list[PeakRetry] = []
+    _, notes = settle_loudness(lambda: _level(-14.2, -1.2), tried.append, STYLE.render)
+    assert tried == [] and notes == []
+
+
+def test_settle_loudness_retries_a_file_that_is_too_quiet() -> None:
+    levels = iter([_level(-15.6, -3.0), _level(-14.3, -1.6)])
+    tried: list[PeakRetry] = []
+    _, notes = settle_loudness(lambda: next(levels), tried.append, STYLE.render)
+    assert len(tried) == 1 and notes == []
+
+
+def test_settle_loudness_warns_when_every_setting_misses() -> None:
+    tried: list[PeakRetry] = []
+    _, notes = settle_loudness(lambda: _level(-14.0, 0.4), tried.append, STYLE.render)
+    assert tried == STYLE.render.peak_retries
+    assert len(notes) == 1 and "+0.4 dBTP" in notes[0]

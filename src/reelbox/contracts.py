@@ -172,13 +172,22 @@ class EncodeStyle(BaseModel):
     scale_flags: str  # ffmpeg scaler: lanczos (sharp) or fast_bilinear (quick previews)
 
 
+class PeakRetry(BaseModel):
+    """A stricter audio setting, tried when the encoded Reel's true peak is over the limit."""
+
+    true_peak_db: float  # loudnorm ceiling for this try
+    audio_bitrate: str
+
+
 class RenderStyle(BaseModel):
     fps: int = Field(gt=0)
     final: EncodeStyle
     preview: EncodeStyle
     audio_bitrate: str
     loudness_lufs: float
-    true_peak_db: float
+    true_peak_db: float  # the limit the finished file must meet (after AAC encoding)
+    loudness_tolerance: float = Field(gt=0)  # integrated loudness may miss the target by this
+    peak_retries: list[PeakRetry] = Field(default_factory=list)  # tried in order, audio only
     loudness_range: float = Field(gt=0)
     fade_ms: int = Field(ge=0)  # tiny audio fade at every cut, avoids clicks
 

@@ -224,6 +224,52 @@ def measure_loudness(
     return _parse_loudnorm(stderr)
 
 
+def _loudnorm(
+    source: Path, workdir: Path, segments: list[tuple[float, float]], render: RenderStyle,
+    true_peak_db: float, two_pass: bool,
+) -> str:
+    """The loudnorm filter for the cut audio; two passes measure first, for an exact level."""
+    norm = f"loudnorm=I={render.loudness_lufs}:TP={true_peak_db}:LRA={render.loudness_range}"
+    if two_pass:
+        stats = measure_loudness(
+            source, workdir, segments, render.loudness_lufs, true_peak_db, render.loudness_range
+        )
+        norm += (
+            f":measured_I={stats.integrated}:measured_TP={stats.true_peak}"
+            f":measured_LRA={stats.lra}:measured_thresh={stats.threshold}"
+            f":offset={stats.offset}:linear=true"
+        )
+    return norm
+
+
+def replace_audio(
+    *,
+    source: Path,
+    reel: Path,
+    workdir: Path,
+    segments: list[tuple[float, float]],
+    render: RenderStyle,
+    true_peak_db: float,
+    audio_bitrate: str,
+) -> Path:
+    """Re-level and re-encode only the Reel's audio (from the source), copying its video."""
+    norm = _loudnorm(source, workdir, segments, render, true_peak_db, two_pass=True)
+    graph = _audio_chain(segments, render.fade_ms / 1000) + f";\n[ac]{norm},aresample=48000[aout]"
+    script = workdir / "audio.filter"
+    script.write_text(graph, encoding="utf-8")
+    partial = reel.with_name(reel.stem + ".partial" + reel.suffix)
+    _run_ffmpeg(
+        [_require("ffmpeg"), "-hide_banner", "-nostats", "-y", "-i", str(source.resolve()),
+         "-i", str(reel.resolve()), *_graph_args(script.resolve()),
+         "-map", "1:v", "-map", "[aout]", "-c:v", "copy",
+         "-c:a", "aac", "-b:a", audio_bitrate, "-ar", "48000",
+         "-movflags", "+faststart", "-shortest", str(partial.resolve())],
+        "Re-encoding the audio",
+    )
+    os.replace(partial, reel)
+    return reel
+
+
 def _in_order_runs(segments: list[tuple[float, float]]) -> list[list[tuple[float, float]]]:
     """Split segments (in output order) into runs that go forward in the source."""
     runs: list[list[tuple[float, float]]] = []
@@ -275,19 +321,7 @@ def render_reel(
         last = max(e for _, e in (segments if r == 0 else run))
         inputs += ["-t", f"{last + 1.0:.3f}", "-i", str(source.resolve())]
     x, y, w, h = crop
-    norm = (
-        f"loudnorm=I={render.loudness_lufs}:TP={render.true_peak_db}:LRA={render.loudness_range}"
-    )
-    if two_pass_loudness:
-        stats = measure_loudness(
-            source, workdir, segments, render.loudness_lufs, render.true_peak_db,
-            render.loudness_range,
-        )
-        norm += (
-            f":measured_I={stats.integrated}:measured_TP={stats.true_peak}"
-            f":measured_LRA={stats.lra}:measured_thresh={stats.threshold}"
-            f":offset={stats.offset}:linear=true"
-        )
+    norm = _loudnorm(source, workdir, segments, render, render.true_peak_db, two_pass_loudness)
     graph = ";\n".join([
         video_in
         + (f"sendcmd=f={crop_commands_file}," if crop_commands_file else "")
