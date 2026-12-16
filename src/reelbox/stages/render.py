@@ -402,6 +402,22 @@ def crop_commands(
     return first, "\n".join(lines) + ("\n" if lines else "")
 
 
+MIN_OVERLAY_S = 0.07  # a b-roll squeezed shorter than about two frames is left out
+
+
+def broll_overlays(plan: EditPlan, segments: list[Segment], shift: list[float], style: Style
+                   ) -> list[media.Overlay]:
+    """The plan's b-roll at Reel time (inside the speech it lies on)."""
+    out = []
+    for shot in plan.broll:
+        a = to_output(segments, shot.start, overlaps=shift)
+        b = to_output(segments, shot.end, not_before=a, overlaps=shift)
+        if b - a >= MIN_OVERLAY_S:
+            out.append(media.Overlay(Path(shot.path), a, b, shot.clip_start, shot.photo,
+                                     style.broll.fade_s))
+    return out
+
+
 def zoom_expression(framing: Framing, segments: list[Segment]) -> str | None:
     """ffmpeg zoompan z= expression of output time (`it`), or None without zooms or drifts.
     Punch-ins add up; a drift multiplies the result."""
@@ -697,6 +713,7 @@ def render(
         two_pass_loudness=not preview,
         voice=voice,
         grade=style.grade,
+        overlays=broll_overlays(plan, segments, shift, style),
     )
     if not preview:
         cuts = media.piece_cuts(pieces)

@@ -92,8 +92,8 @@ video, audio models); the laptop (RTX 3050 Ti 4 GB, 16 GB RAM) does only what GW
 - [x] Eval `face_in_frame` (hard): YuNet on the rendered Reel at ¼, ½, ¾ of each face-framed speech piece, full and half width; 80% of pieces must show a whole face. Talk, multi, tune, held-out: 1.0.
 
 ## Phase 13: B-roll and effects
-- [ ] B-roll from the user's photo/clip folder, matched to what is said.
-- [ ] Text behind the subject (person cut-out).
+- [x] B-roll (`--broll <folder>`, `broll.py`, design in `docs/features/b-roll.md`): GWDG describes each clip/photo, the story model matches sentences and names the word; shots start at that word inside its speech, fade in and out, voice and captions carry on. Talk with 4 files: the floor plan on "different zones here", the watch app on "smartwatch … alerts you", both Stuttgart clips rightly unused; 15/15.
+- [ ] Text behind the subject (person cut-out): parked, to confirm with the user. Needs a person-segmentation model on the laptop (GWDG has none), a new dependency and per-frame work; a title over scenery has no person to go behind.
 - [x] Slow motion on scenery (`motion.scene_speed`, serene 0.5): `Segment.speed`, timeline counts played length, render takes frames at rate/speed (real frames only: needs a 60 fps clip in a 30 fps Reel) and `atempo` on the sound. Stuttgart c3 (60 fps bridge) 2.1 s -> 4.2 s slowed; scenes no longer squeezed under 3 s. Speed ramps (gradual change) not built: constant speed per scene keeps the time mapping linear.
 
 ## Phase 14: The laptop

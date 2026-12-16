@@ -66,6 +66,7 @@ DIRECTION: dict[str, str | None] = {
     "scene_shortest_s": None,
     "scene_longest_s": None,
     "transitions": None,
+    "broll_per_min": None,
     "accents_per_min": None,
 }
 
@@ -366,8 +367,17 @@ def evaluate(job: Job, job_dir: Path, style: Style, label: str) -> EvalReport:
     if lags:
         metrics["caption_lag_ms"] = round(sum(lags) / len(lags) * 1000, 1)
 
+    covered = []
+    for shot in files.plan.broll:
+        inside = [s for s in segments if s.kind == "speech" and s.start - tolerance <= shot.start
+                  and shot.end <= s.end + tolerance]
+        a = to_output(segments, shot.start, overlaps=shift)
+        covered.append((a, to_output(segments, shot.end, not_before=a, overlaps=shift)))
+        hard["broll_in_speech"] = hard.get("broll_in_speech", True) and bool(inside)
+    if files.plan.broll:
+        metrics["broll_per_min"] = round(len(files.plan.broll) / length * 60, 2)
     faces = face_in_frame_share(reel, files.framing, bounds, segments, shift, style,
-                                (width, height))
+                                (width, height), covered)
     if faces is None:
         skipped.append("face_in_frame: no speech framed on a face")
     else:
@@ -396,10 +406,12 @@ def _whole_face(detector: frame.YuNetDetector, bgr: NDArray[np.uint8]) -> bool:
 def face_in_frame_share(
     reel: Path, framing: JobFraming, bounds: Bounds, segments: list[Segment],
     shift: list[float], style: Style, size: tuple[int, int],
+    covered: list[tuple[float, float]] | None = None,
 ) -> float | None:
     """Share of speech pieces from face-framed clips in which the rendered Reel shows a
     whole face (YuNet, box inside the frame) at a quarter, half or three quarters of the
     piece, at full or half check width (YuNet misses some faces at one scale only).
+    Moments under b-roll (`covered`, output seconds) are not looked at.
     None: nothing to check. Looks at the output itself: the crop is centred on the face
     path by construction."""
     ev = style.eval
@@ -412,16 +424,19 @@ def face_in_frame_share(
     height = round(width * size[1] / size[0] / 2) * 2
     detector = frame.YuNetDetector(Path(style.base_dir) / style.framing.face_model,
                                    style.framing.min_confidence)
-    seen = 0
+    seen = checked = 0
     for piece in pieces:
-        for k in FACE_PEEKS:
-            t = to_output(segments, piece.start + k * piece.duration, overlaps=shift)
+        peeks = [to_output(segments, piece.start + k * piece.duration, overlaps=shift)
+                 for k in FACE_PEEKS]
+        peeks = [t for t in peeks if not any(a <= t <= b for a, b in covered or [])]
+        checked += bool(peeks)
+        for t in peeks:
             bgr = np.ascontiguousarray(media.grab_frame(reel, t, width, height)[:, :, ::-1])
             half = np.ascontiguousarray(bgr[::2, ::2])
             if _whole_face(detector, bgr) or _whole_face(detector, half):
                 seen += 1
                 break
-    return seen / len(pieces)
+    return seen / checked if checked else None
 
 
 def save_report(job_dir: Path, report: EvalReport) -> Path:

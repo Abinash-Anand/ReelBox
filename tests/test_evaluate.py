@@ -186,3 +186,7 @@ def test_face_in_frame_looks_at_the_rendered_reel(
     center = face.model_copy(update={"method": "center"})
     assert evaluate.face_in_frame_share(clips["ok"], JobFraming(clips=[center]), bounds,
                                         segments, [0.0, 0.0, 0.0], STYLE, (1080, 1920)) is None
+    hidden = evaluate.face_in_frame_share(clips["ok"], JobFraming(clips=[face]), bounds,
+                                          segments[:1], [0.0], STYLE, (1080, 1920),
+                                          covered=[(0.0, 5.0)])
+    assert hidden is None  # all of it under b-roll: nothing to look at

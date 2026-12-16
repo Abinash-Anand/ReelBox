@@ -12,7 +12,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
 
-from reelbox import evaluate, proofread, shots
+from reelbox import broll, evaluate, proofread, shots
 from reelbox.config import job_style, load_clip_set, load_style
 from reelbox.contracts import (
     CachedPick,
@@ -166,6 +166,12 @@ def _stage_plan(job: Job, ctx: StageContext) -> list[str]:
             break  # all the material is in, or the Reel is as long as asked
         budget += target - played
     edit = plan.with_word_times(edit, transcript)
+    if job.broll_dir and ctx.style.broll.enabled:
+        overlays, told = broll.plan_broll(
+            folder, edit, transcript, Path(job.broll_dir), ctx.style, make_vision(ctx.style),
+            make_llm(ctx.style), ctx.refresh_llm)
+        edit = edit.model_copy(update={"broll": overlays})
+        notes += told
     save_artifact(folder, plan.PLAN_FILE, edit)
     return notes + result.warnings
 
@@ -410,7 +416,7 @@ def _seconds(text: str) -> float:
 
 
 def _job_options(job: Job, args: argparse.Namespace) -> None:
-    """--title, --length and --brief win over what the job kept (empty title/brief: none)."""
+    """--title, --length, --brief and --broll win over what the job kept (empty: none)."""
     job.title = _title(args, job.title)
     length: float | None = getattr(args, "length", None)
     if length is not None:
@@ -418,6 +424,9 @@ def _job_options(job: Job, args: argparse.Namespace) -> None:
     brief: str | None = getattr(args, "brief", None)
     if brief is not None:
         job.brief = " ".join(brief.split()) or None
+    folder: str | None = getattr(args, "broll", None)
+    if folder is not None:
+        job.broll_dir = str(Path(folder).expanduser().resolve()) if folder.strip() else None
 
 
 def _title(args: argparse.Namespace, kept: str | None) -> str | None:
@@ -573,10 +582,11 @@ def cmd_rerun(args: argparse.Namespace) -> int:
         if args.from_stage in ("frame", "render"):
             print("  Pacing and captions change only from the plan stage: --from plan")
     job.mood = ctx.style.mood
-    changes_plan = any(getattr(args, k, None) is not None for k in ("length", "brief"))
+    changes_plan = any(getattr(args, k, None) is not None for k in ("length", "brief", "broll"))
     _job_options(job, args)
     if changes_plan and args.from_stage in ("frame", "render"):
-        print("  --length and --brief change the edit only from the plan stage: --from plan")
+        print("  --length, --brief and --broll change the edit only from the plan stage:"
+              " --from plan")
     missing = [c.path for c in job.sources if not Path(c.path).is_file()]
     if missing:
         print(f"The recording for {job.id} is gone: {missing[0]}", file=sys.stderr)
@@ -726,6 +736,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="what to focus on and the vibe, e.g. \"the demo, inspiring\"")
     run.add_argument("--title", default=None,
                      help="title card shown at the start, e.g. \"Stuttgart in winter\"")
+    run.add_argument("--broll", default=None,
+                     help="folder of clips and photos to show over the talk where they fit")
     run.set_defaults(func=cmd_run)
 
     rerun = sub.add_parser("rerun", help="run a job again, optionally from one stage")
@@ -745,6 +757,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="change the target length (0: the style's limit); needs --from plan")
     rerun.add_argument("--brief", default=None,
                      help="what to focus on and the vibe, e.g. \"the demo, inspiring\"")
+    rerun.add_argument("--broll", default=None,
+                       help="b-roll folder (\"\" removes it); needs --from plan")
     rerun.set_defaults(func=cmd_rerun)
 
     watch = sub.add_parser("watch", help="make a Reel from each new recording in a folder")

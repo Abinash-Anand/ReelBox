@@ -100,6 +100,7 @@ class Job(BaseModel):
     title: str | None = None  # title card text (--title); None = no title card
     length_s: float | None = Field(default=None, gt=0)  # --length: replaces pacing.max_length_s
     brief: str | None = None  # --brief: what to focus on and the vibe, given to the story model
+    broll_dir: str | None = None  # --broll: folder of clips and photos shown over the talk
     output_format: OutputFormat | None = None  # None (older jobs): the style's default
     # The clips, in order. source_path / media describe the first; source_hash covers all.
     sources: list[SourceClip] = Field(default_factory=list)
@@ -468,6 +469,18 @@ class ShotStyle(BaseModel):
     center_weight: float = Field(default=0.05, ge=0)
 
 
+class BrollStyle(BaseModel):
+    """B-roll from `--broll <folder>`, shown over the talk where it matches what is said."""
+
+    enabled: bool = True
+    lead_s: float = Field(default=0.2, ge=0)  # starts this long after the sentence's first word
+    min_s: float = Field(default=1.2, gt=0)  # shorter room: no b-roll there
+    max_s: float = Field(default=3.0, gt=0)
+    per_min: float = Field(default=6.0, gt=0)  # at most this many per minute of Reel
+    stills: int = Field(default=3, ge=1, le=8)  # stills of a video sent to GWDG to describe it
+    fade_s: float = Field(default=0.15, ge=0)  # fades in and out over the talk
+
+
 class Style(BaseModel):
     """The style guide, loaded from config/style.yaml, with a mood's overrides merged in."""
 
@@ -483,6 +496,7 @@ class Style(BaseModel):
     voice: VoiceStyle = Field(default_factory=VoiceStyle)
     grade: GradeStyle = Field(default_factory=GradeStyle)
     shots: ShotStyle = Field(default_factory=ShotStyle)
+    broll: BrollStyle = Field(default_factory=BrollStyle)
     proofread: ProofreadStyle = Field(default_factory=ProofreadStyle)
     llm: LLMStyle
     watch: WatchStyle
@@ -556,6 +570,24 @@ class Shots(BaseModel):
     clips: list[ClipShots] = Field(default_factory=list)
 
 
+class BrollShot(BaseModel):
+    """A b-roll file shown over the talk from `start` to `end` (joined source time, inside one
+    speech segment); the voice and captions carry on underneath."""
+
+    path: str
+    start: float = Field(ge=0)
+    end: float = Field(ge=0)
+    clip_start: float = Field(default=0.0, ge=0)  # seconds into the file (photos: 0)
+    photo: bool = False
+    description: str = ""
+
+    @model_validator(mode="after")
+    def _positive(self) -> BrollShot:
+        if self.end <= self.start:
+            raise ValueError(f"b-roll ends ({self.end}) at or before it starts ({self.start})")
+        return self
+
+
 class Accent(BaseModel):
     """A highlighted word in captions[chunk]: lines[line].split(" ")[word]."""
 
@@ -575,6 +607,7 @@ class EditPlan(BaseModel):
     transitions: list[Transition] = Field(default_factory=list)
     emphasis: list[int] = Field(default_factory=list)  # key-point caption chunks, by index
     accents: list[Accent] = Field(default_factory=list)
+    broll: list[BrollShot] = Field(default_factory=list)
 
     @property
     def duration(self) -> float:

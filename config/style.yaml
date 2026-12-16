@@ -140,6 +140,17 @@ shots:
   analysis_px: 192        # shake: frames squeezed to this square
   center_weight: 0.05     # steady stretches tie towards the clip's middle
 
+# B-roll (--broll <folder>): GWDG describes each clip/photo and matches them to sentences;
+# matches are shown over the talk while the voice and captions carry on.
+broll:
+  enabled: true
+  lead_s: 0.2     # starts this long after the sentence's first word
+  min_s: 1.2      # less room than this: no b-roll there
+  max_s: 3.0
+  per_min: 6      # at most 6 per minute of Reel
+  stills: 3       # stills of a video GWDG sees to describe it
+  fade_s: 0.15    # fades in and out over the talk
+
 # GWDG proofreads the transcript: misheard names and terms are fixed, one word for one word
 # (timing kept). The second opinion sends the audio to GWDG Whisper (whisper-large-v3).
 proofread:

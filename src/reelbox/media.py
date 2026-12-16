@@ -487,6 +487,51 @@ class Piece:
     speed: float = 1.0  # below 1: slow motion (frames taken at rate / speed, played at rate)
 
 
+@dataclass(frozen=True)
+class Overlay:
+    """A b-roll file shown over the Reel from `start` to `end` (output seconds)."""
+
+    path: Path
+    start: float
+    end: float
+    clip_start: float = 0.0  # seconds into the file
+    photo: bool = False
+    fade_s: float = 0.0
+
+
+def _overlay_inputs(overlays: list[Overlay]) -> list[str]:
+    args: list[str] = []
+    for o in overlays:
+        length = f"{o.end - o.start + 0.5:.3f}"
+        if o.photo:
+            args += ["-loop", "1", "-t", length, "-i", str(o.path.resolve())]
+        else:
+            args += ["-ss", f"{o.clip_start:.3f}", "-t", length, "-i", str(o.path.resolve())]
+    return args
+
+
+def _overlay_chain(overlays: list[Overlay], first_index: int, rate: str, encode: EncodeStyle,
+                   base: str) -> tuple[str, str]:
+    """Filters laying the overlays over `base`, filled to the Reel's size: (graph, label)."""
+    parts = []
+    last = base
+    w, h = encode.width, encode.height
+    for n, o in enumerate(overlays):
+        length = o.end - o.start
+        fade = min(o.fade_s, length / 3)
+        fades = (f",fade=t=in:st=0:d={fade:.3f}:alpha=1"
+                 f",fade=t=out:st={length - fade:.3f}:d={fade:.3f}:alpha=1" if fade > 0 else "")
+        parts.append(
+            f"[{first_index + n}:v]fps={rate},scale={w}:{h}:force_original_aspect_ratio=increase"
+            f":flags={encode.scale_flags},crop={w}:{h},setsar=1,format=yuva420p,"
+            f"trim=duration={length:.6f}{fades},setpts=PTS-STARTPTS+{o.start:.6f}/TB[o{n}]")
+        out = f"[ov{n}]"
+        parts.append(f"{last}[o{n}]overlay=eof_action=pass"
+                     f":enable='between(t,{o.start:.6f},{o.end:.6f})'{out}")
+        last = out
+    return "".join(f"{p};\n" for p in parts), last
+
+
 def piece_cuts(pieces: list[Piece]) -> list[Cut]:
     """The audio of the pieces, in output order."""
     return [Cut(p.path if p.has_audio else None, s, e, p.overlap if j == 0 else 0.0, p.gain_db,
@@ -532,6 +577,7 @@ def render_reel(
     two_pass_loudness: bool,
     voice: VoiceStyle | None = None,
     grade: GradeStyle | None = None,
+    overlays: list[Overlay] | None = None,
 ) -> Path:
     """Cut, crop, scale, grade, caption and loudness-level the clips into a vertical H.264/AAC file.
 
@@ -563,12 +609,13 @@ def render_reel(
     look = grade_filter(grade)
     finish = (f"{look}," if look else "") + (
         f"ass=filename={captions_file}:fontsdir={fonts_dir},format=yuv420p[vout]")
-    if len(chains) == 1:
-        video = chains[0] + "," + finish
-    else:
-        video = _join_video(chains, pieces, rate) + "[vj]" + finish
+    base = chains[0] + "[vj];\n" if len(chains) == 1 else _join_video(chains, pieces, rate)
     cuts = piece_cuts(pieces)
     audio_args, index = _audio_inputs(cuts, len(pieces))
+    shown = overlays or []
+    over, top = _overlay_chain(shown, len(pieces) + audio_args.count("-i"), rate, encode,
+                               "[vj]")
+    video = base + over + top + finish
     norm = _loudnorm(cuts, workdir, render, render.true_peak_db, two_pass_loudness, voice)
     graph = ";\n".join([
         video,
@@ -581,7 +628,8 @@ def render_reel(
     partial = target.with_name(target.stem + ".partial" + target.suffix)
     _run_ffmpeg(
         [_require("ffmpeg"), "-hide_banner", "-nostats", "-y", *inputs, *audio_args,
-         *_graph_args(script.resolve()), "-map", "[vout]", "-map", "[aout]",
+         *_overlay_inputs(shown), *_graph_args(script.resolve()),
+         "-map", "[vout]", "-map", "[aout]",
          "-c:v", "libx264", "-preset", encode.preset, "-crf", str(encode.crf),
          "-profile:v", "high", "-r", rate,
          "-c:a", "aac", "-b:a", render.audio_bitrate, "-ar", "48000",

@@ -51,6 +51,7 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 23. A mood's `grade:` colours the picture but never the captions or graphics; transitions `zoom`, `whip` and `blur` keep audio and captions in sync like crossfades; with speech, pieces of one Reel are brought within `render.level_match_max_db` of their median level.
 24. With `shots.enabled`, a speechless clip keeps its steadiest stretch (measured camera shake), GWDG's per-clip look score decides which scenes shorten or drop first, and its clip descriptions reach the story model; with no API key or a GWDG error the Reel is still made (equal weights, one warning). `reelbox eval` checks `face_in_frame` on Reels framed on a face.
 25. With `motion.scene_speed` below 1 (serene 0.5), a speechless clip with the frames for it (60 fps in a 30 fps Reel) plays in slow motion with no repeated frames, its sound slowed with it; captions, cuts and length limits count the slowed length. Scenes in a Reel without speech are never shortened below `scene_min_s`; the weakest is left out instead.
+26. `--broll <folder>` (run/rerun, kept by the job) shows the folder's clips and photos over the talk where GWDG matches them to a sentence: inside one speech piece, from the word they illustrate, `broll.min_s`–`broll.max_s` long, never over the Reel's first sentence; the voice and captions carry on. No match, no key or a GWDG error: the Reel is made without b-roll.
 
 ## Decisions
 | Decision | Why | Date |
