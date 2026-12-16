@@ -152,6 +152,14 @@ broll:
   stills: 3       # stills of a video GWDG sees to describe it
   fade_s: 0.15    # fades in and out over the talk
 
+# Next to each final Reel: <name>_cover.jpg (GWDG picks the frame) and <name>_post.txt
+# (caption and hashtags written by GWDG from what is said and seen).
+post:
+  enabled: true
+  cover_candidates: 6
+  max_hashtags: 8
+  max_caption_chars: 600
+
 # GWDG proofreads the transcript: misheard names and terms are fixed, one word for one word
 # (timing kept). The second opinion sends the audio to GWDG Whisper (whisper-large-v3).
 proofread:

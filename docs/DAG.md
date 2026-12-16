@@ -31,6 +31,10 @@ reelbox watch <folder>: watch.FolderWatcher hands out each settled video -> cli.
    |
    v  src/reelbox/stages/render.py :: render()              (M3, M5 built; writes captions.ass; one input per in-order run)
 [out/<name>_v<n>.mp4 | jobs/<id>/preview.mp4]
+   |
+   v  src/reelbox/stages/post.py :: make_post()            (Phase 15; final Reels only; GWDG vision picks the cover, GWDG writes the text)
+[out/<name>_v<n>_cover.jpg, out/<name>_v<n>_post.txt]
+[jobs/<id>/post.json]         schema: PostKit  (llm/cover.json, llm/post.json cached; --refresh-llm asks again)
 ```
 
 ## Symbols
@@ -50,7 +54,8 @@ reelbox watch <folder>: watch.FolderWatcher hands out each settled video -> cli.
 | `plan_framing`, `FaceDetector`, `YuNetDetector`, `smooth_path`, `lift_scale`, `plan_zooms`, `center_crop` | `src/reelbox/stages/frame.py` | `tests/test_frame.py` (`-m slow`: real YuNet) |
 | `render`, `layout_captions`, `write_ass`, `snap_segments`, `crop_commands`, `zoom_expression` | `src/reelbox/stages/render.py` | `tests/test_render.py` |
 | `LLMClient`, `LLMError`, `extract_json` (GWDG, OpenAI-compatible; stdlib HTTP) | `src/reelbox/llm.py` | `tests/test_llm.py` |
-| `run_pipeline`, `STAGES`, `StageContext`, `make_transcriber`, `make_face_detector`, `make_llm`, `make_vision`, `_story_plan`, `main` | `src/reelbox/cli.py` | `tests/test_cli.py` (fake Whisper) |
+| `make_post`, `cover_times`, `cover_frames`, `pick_cover`, `write_text`, `clean_hashtags` | `src/reelbox/stages/post.py` | `tests/test_post.py` |
+| `run_pipeline`, `STAGES`, `StageContext`, `make_transcriber`, `make_face_detector`, `make_llm`, `make_vision`, `make_writer`, `cmd_verdict`, `_story_plan`, `main` | `src/reelbox/cli.py` | `tests/test_cli.py` (fake Whisper) |
 
 ## Isolation rules
 - Stages import contracts from `src/reelbox/contracts.py`, never from each other.

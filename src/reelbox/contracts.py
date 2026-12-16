@@ -486,6 +486,15 @@ class BrollStyle(BaseModel):
     fade_s: float = Field(default=0.15, ge=0)  # fades in and out over the talk
 
 
+class PostStyle(BaseModel):
+    """The post kit written next to a final Reel: cover image and post text."""
+
+    enabled: bool = True
+    cover_candidates: int = Field(default=6, ge=1, le=12)  # frames GWDG chooses the cover from
+    max_hashtags: int = Field(default=8, ge=0, le=30)  # Instagram allows 30
+    max_caption_chars: int = Field(default=600, ge=50, le=2200)
+
+
 class Style(BaseModel):
     """The style guide, loaded from config/style.yaml, with a mood's overrides merged in."""
 
@@ -502,6 +511,7 @@ class Style(BaseModel):
     grade: GradeStyle = Field(default_factory=GradeStyle)
     shots: ShotStyle = Field(default_factory=ShotStyle)
     broll: BrollStyle = Field(default_factory=BrollStyle)
+    post: PostStyle = Field(default_factory=PostStyle)
     proofread: ProofreadStyle = Field(default_factory=ProofreadStyle)
     llm: LLMStyle
     watch: WatchStyle
@@ -730,6 +740,30 @@ class EvalReport(BaseModel):
     hard: dict[str, bool]  # SPEC checks: pass or fail
     metrics: dict[str, float]  # soft numbers for tuning; ones that can't be computed are left out
     skipped: list[str] = Field(default_factory=list)  # checks left out, with the reason
+
+
+class PostKit(BaseModel):
+    """Stored as jobs/<id>/post.json: what to post with the Reel."""
+
+    caption: str
+    hashtags: list[str] = Field(default_factory=list)
+    cover_time_s: float = Field(ge=0)  # Reel time of the cover frame
+    cover_path: str
+    text_path: str
+    source: str = "rules"  # "llm" when GWDG wrote the text
+
+
+class Verdict(BaseModel):
+    """The user's comparison of this Reel with their own edit (jobs/<id>/evals/verdicts.json)."""
+
+    created_at: datetime = Field(default_factory=utc_now)
+    winner: Literal["reelbox", "mine", "tie"]
+    note: str = ""
+    style_digest: str = ""
+
+
+class Verdicts(BaseModel):
+    verdicts: list[Verdict] = Field(default_factory=list)
 
 
 class ClipSet(BaseModel):

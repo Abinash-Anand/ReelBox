@@ -24,6 +24,7 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli, "make_llm", lambda style: None)
     monkeypatch.setattr(cli, "make_proofreader", lambda style: None)
     monkeypatch.setattr(cli, "make_vision", lambda style: None)
+    monkeypatch.setattr(cli, "make_writer", lambda style: None)
 
 
 def _finished(clips: dict[str, Path], tmp_path: Path) -> tuple[Path, str]:
@@ -83,7 +84,7 @@ def test_unfinished_job_names_the_stage_to_rerun(
     job = load_job(jobs, job_id)
     job.status = JobStatus.NEEDS_ATTENTION
     job.stages[-1].status = JobStatus.NEEDS_ATTENTION
-    with pytest.raises(StageError, match="--from render"):
+    with pytest.raises(StageError, match="--from post"):
         evaluate.ensure_done(job)
 
 

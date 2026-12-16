@@ -101,8 +101,8 @@ video, audio models); the laptop (RTX 3050 Ti 4 GB, 16 GB RAM) does only what GW
 - [ ] Measure on the RTX 3050 Ti (needs the laptop): Whisper medium and the render of the full talk, CPU vs GPU. Here (4 CPUs): Whisper medium about 12 s per 30 s of audio; the 30 s talk Reel renders in about 1 min. For Whisper on the GPU, faster-whisper needs CUDA 12 cuBLAS and cuDNN 9 (its README: `pip install nvidia-cublas-cu12 nvidia-cudnn-cu12`).
 
 ## Phase 15: Ready to post, and the user's taste
-- [ ] Cover frame, post text and hashtags.
-- [ ] Comparison loop: the user's CapCut edit vs ReelBox, their verdict saved and turned into eval checks.
+- [x] Cover frame, post text and hashtags: stage `post` writes `<reel>_cover.jpg` (GWDG vision picks among the title card and shot middles; shot frames come from the clip with the Reel's crop and grade but no captions) and `<reel>_post.txt` (GWDG writes the caption in the creator's voice + up to 8 hashtags; no key: the title or first sentence). Design: `docs/features/post-kit.md`.
+- [x] Comparison loop: `reelbox verdict <job> reelbox|mine|tie [--note ..]` saves to `jobs/<id>/evals/verdicts.json` with the style digest; `eval` shows the latest verdict and `eval --set` a tally. Turning notes into checks waits for the user's first verdicts.
 
 ## Parked
 - Music (pick, duck under the voice, cut on the beat): the user adds the song in Instagram (SPEC decision, 2026-12-15).

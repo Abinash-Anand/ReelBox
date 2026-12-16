@@ -7,7 +7,7 @@ import pytest
 from conftest import FakeTranscriber
 from reelbox import cli, evaluate
 from reelbox.cli import main
-from reelbox.contracts import EditPlan, EvalReport, JobFraming, JobStatus, Word
+from reelbox.contracts import EditPlan, EvalReport, JobFraming, JobStatus, PostKit, Word
 from reelbox.llm import LLMError
 from reelbox.store import list_jobs, load_job
 
@@ -20,6 +20,7 @@ def fake_whisper(monkeypatch: pytest.MonkeyPatch) -> FakeTranscriber:
     monkeypatch.setattr(cli, "make_llm", lambda style: None)  # never call a real API
     monkeypatch.setattr(cli, "make_proofreader", lambda style: None)
     monkeypatch.setattr(cli, "make_vision", lambda style: None)
+    monkeypatch.setattr(cli, "make_writer", lambda style: None)
     return fake
 
 
@@ -34,7 +35,8 @@ def test_run_finishes_and_saves_job(
     [job] = list_jobs(tmp_path / "jobs")
     assert job.status is JobStatus.DONE
     assert job.media is not None and job.media.has_audio
-    assert [s.name for s in job.stages] == ["ingest", "transcribe", "plan", "frame", "render"]
+    assert [s.name for s in job.stages] == cli.STAGE_NAMES == [
+        "ingest", "transcribe", "plan", "frame", "render", "post"]
     folder = tmp_path / "jobs" / job.id
     for name in ["transcript.json", "edit_plan.json", "framing.json", "captions.ass"]:
         assert (folder / name).is_file(), name
@@ -90,7 +92,7 @@ def test_rerun_from_stage_and_unknown_job(
     [job] = list_jobs(tmp_path / "jobs")
     assert _run(tmp_path, "rerun", job.id, "--from", "transcribe") == 0
     names = [s.name for s in load_job(tmp_path / "jobs", job.id).stages]
-    assert names[5:] == ["transcribe", "plan", "frame", "render"]
+    assert names[6:] == ["transcribe", "plan", "frame", "render", "post"]
     assert _run(tmp_path, "rerun", "nope-v1") == 1
     assert "No job called nope-v1" in capsys.readouterr().err
 
@@ -137,9 +139,12 @@ def test_language_warning_is_shown_once_after_rerun(
     fake_whisper.language = "fr"
     assert _run(tmp_path, "run", str(clips["ok"])) == 0
     [job] = list_jobs(tmp_path / "jobs")
-    assert len(job.warnings) == 1
+    def lang(warnings: list[str]) -> int:
+        return sum("Detected language" in w for w in warnings)
+
+    assert lang(job.warnings) == 1
     _run(tmp_path, "rerun", job.id, "--from", "transcribe")
-    assert len(load_job(tmp_path / "jobs", job.id).warnings) == 1
+    assert lang(load_job(tmp_path / "jobs", job.id).warnings) == 1
     assert "Warning: Detected language 'fr'" in capsys.readouterr().out
 
 
@@ -192,7 +197,8 @@ class FakeLLM:
         self.calls = 0
         self.users: list[str] = []
 
-    def chat_json(self, system: str, user: str, model: str | None = None) -> dict[str, object]:
+    def chat_json(self, system: str, user: str, model: str | None = None,
+                  attachments: object = ()) -> dict[str, object]:
         self.calls += 1
         self.users.append(user)
         answer = self.answers.pop(0)
@@ -213,7 +219,10 @@ def test_llm_hook_goes_first_and_its_answer_is_reused(
     fake_whisper.words = THREE_SENTENCES
     llm = FakeLLM({"hook": [2], "keep": [0], "reason": "news first"},
                   {"hook": [1], "keep": [], "reason": "again"})
+    writer = FakeLLM({"caption": "News first.", "hashtags": ["news", "#Reels", "bad tag"]},
+                     {"caption": "Again.", "hashtags": []})
     monkeypatch.setattr(cli, "make_llm", lambda style: llm)
+    monkeypatch.setattr(cli, "make_writer", lambda style: writer)
     assert _run(tmp_path, "run", str(clips["ok"])) == 0
     [job] = list_jobs(tmp_path / "jobs")
     plan = _plan(tmp_path, job.id)
@@ -221,9 +230,13 @@ def test_llm_hook_goes_first_and_its_answer_is_reused(
     assert plan.segments[0].start == plan.hook.start
     assert (tmp_path / "jobs" / job.id / "llm_pick.json").is_file()
     assert job.warnings == []
+    kit = PostKit.model_validate_json((tmp_path / "jobs" / job.id / "post.json").read_text())
+    assert kit.source == "llm" and kit.hashtags == ["#news", "#Reels"]
+    assert Path(kit.text_path).read_text().startswith("News first.")
+    assert Path(kit.cover_path).is_file()
 
     assert _run(tmp_path, "rerun", job.id, "--from", "plan") == 0
-    assert llm.calls == 1  # cached answer reused
+    assert llm.calls == 1 and writer.calls == 1  # cached answers reused
     assert _run(tmp_path, "rerun", job.id, "--from", "plan", "--refresh-llm") == 0
     assert llm.calls == 2
     assert _plan(tmp_path, job.id).hook.start < 3.0  # type: ignore[union-attr]
@@ -628,3 +641,27 @@ def test_serene_reel_has_crossfades_drift_and_a_title_and_passes_eval(
     # a rerun can drop the title
     assert _run(tmp_path, "rerun", job.id, "--from", "render", "--title", "") == 0
     assert load_job(tmp_path / "jobs", job.id).title is None
+
+
+def test_verdict_is_saved_and_tallied(
+    clips: dict[str, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run(tmp_path, "run", str(clips["ok"])) == 0
+    [job] = list_jobs(tmp_path / "jobs")
+    kit = PostKit.model_validate_json((tmp_path / "jobs" / job.id / "post.json").read_text())
+    assert kit.source == "rules" and Path(kit.cover_path).is_file()
+    assert _run(tmp_path, "verdict", job.id, "mine", "--note", "  captions  too late ") == 0
+    assert _run(tmp_path, "verdict", job.id, "reelbox") == 0
+    said = cli.load_verdicts(tmp_path / "jobs", job.id).verdicts
+    assert [v.winner for v in said] == ["mine", "reelbox"]
+    assert said[0].note == "captions too late" and said[0].style_digest
+    assert "ReelBox 1, yours 1, tie 0" in capsys.readouterr().out
+    assert _run(tmp_path, "verdict", "nope-v1", "tie") == 1
+    with pytest.raises(SystemExit):
+        _run(tmp_path, "verdict", job.id, "maybe")
+
+
+def test_preview_gets_no_post_kit(clips: dict[str, Path], tmp_path: Path) -> None:
+    assert _run(tmp_path, "run", str(clips["ok"]), "--preview") == 0
+    [job] = list_jobs(tmp_path / "jobs")
+    assert not (tmp_path / "jobs" / job.id / "post.json").exists()

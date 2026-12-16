@@ -8,6 +8,7 @@ A personal CLI studio that turns raw talking-head recordings into captioned vert
 | Install | `pip install -e ".[dev]"` (also needs `ffmpeg` on PATH) |
 | Run | `reelbox [--style f.yaml] [--mood serene\|crisp\|calm\|playful] [--out-dir out] run <video> [<more clips> ...] [--title "..."] [--length 30] [--brief "..."] [--resolution 1080p\|2k\|4k] [--fps 30\|60\|source] [--broll <folder>] [--preview] [--new-version] [--refresh-llm]` (asks for size and fps on a terminal when the flags are missing); `reelbox rerun <job-id> [--from <stage>] [--title ..] [--length ..] [--brief ..] [--broll ..] [--resolution ..] [--fps ..] [--preview] [--refresh-llm]`; `reelbox status [job-id]`; `reelbox watch <folder> [--once] [--preview] [--resolution ..] [--fps ..]` (never asks; a subfolder of clips = one Reel) |
 | Score a finished job (tuning) | `reelbox eval <job-id> [--label name] [--against name] [--no-sheet]`; `reelbox eval --set tuning/clips.yaml` (copy `tuning/clips.example.yaml`) |
+| Say which edit was better | `reelbox verdict <job-id> reelbox\|mine\|tie [--note "..."]` (kept in `jobs/<id>/evals/verdicts.json`) |
 | Test one file | `pytest -q --tb=short <file>` |
 | Test all (fast; skips real-model tests) | `pytest -q --tb=short 2>&1 \| tail -20` |
 | Real-model tests (downloads Whisper `tiny`) | `pytest -q --tb=short -m slow 2>&1 \| tail -20` |

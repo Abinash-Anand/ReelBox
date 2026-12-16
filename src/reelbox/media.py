@@ -17,6 +17,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from reelbox.contracts import (
+    CropBox,
     EncodeStyle,
     GradeStyle,
     MediaInfo,
@@ -724,11 +725,16 @@ def momentary_loudness(path: Path) -> list[tuple[float, float]]:
     return [(t, m) for t, m, _ in loudness_timeline(path)]
 
 
-def grab_frame(path: Path, t: float, width: int, height: int) -> NDArray[np.uint8]:
-    """One RGB frame of the video at `t` seconds, scaled to width x height."""
+def grab_frame(path: Path, t: float, width: int, height: int, *, crop: CropBox | None = None,
+               grade: GradeStyle | None = None) -> NDArray[np.uint8]:
+    """One RGB frame of the video at `t` seconds, scaled to width x height; with `crop`
+    (pixels of the upright frame) and `grade`, as render would show it without captions."""
+    steps = [f"crop={crop.width}:{crop.height}:{crop.x}:{crop.y}"] if crop else []
+    steps.append(f"scale={width}:{height}")
+    steps += [step for step in [grade_filter(grade)] if step]
     cmd = [
         _require("ffmpeg"), "-hide_banner", "-loglevel", "error", "-ss", f"{max(0.0, t):.3f}",
-        "-i", str(path), "-frames:v", "1", "-vf", f"scale={width}:{height}",
+        "-i", str(path), "-frames:v", "1", "-vf", ",".join(steps),
         "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
     ]
     try:
