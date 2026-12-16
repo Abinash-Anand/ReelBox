@@ -53,6 +53,7 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 25. With `motion.scene_speed` below 1 (serene 0.5), a speechless clip with the frames for it (60 fps in a 30 fps Reel) plays in slow motion with no repeated frames, its sound slowed with it; captions, cuts and length limits count the slowed length. Scenes in a Reel without speech are never shortened below `scene_min_s`; the weakest is left out instead.
 26. `--broll <folder>` (run/rerun, kept by the job) shows the folder's clips and photos over the talk where GWDG matches them to a sentence: inside one speech piece, from the word they illustrate, `broll.min_s`–`broll.max_s` long, never over the Reel's first sentence; the voice and captions carry on. No match, no key or a GWDG error: the Reel is made without b-roll.
 27. `render.encoder: auto` uses NVIDIA NVENC when a test encode works and `transcription.device: auto` uses CUDA when there is a GPU; either failing falls back to the CPU with a warning, and the Reel is still made.
+28. A final Reel gets `<reel>_cover.jpg` (full size, no captions on a shot frame) and `<reel>_post.txt` (caption in the Reel's language, at most `post.max_caption_chars`, then at most `post.max_hashtags` valid hashtags) next to it; previews get none. No key or a GWDG error: the title card or best clip's frame, and the title or first sentence, with a warning. `reelbox verdict` saves the user's verdict against their own edit.
 
 ## Decisions
 | Decision | Why | Date |

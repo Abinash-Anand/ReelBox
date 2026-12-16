@@ -117,3 +117,15 @@ def test_encoder_choice_and_nvenc_arguments() -> None:
     assert nvenc[:2] == ["-c:v", "h264_nvenc"] and "-cq" in nvenc and "-crf" not in nvenc
     x264 = media._video_codec_args("libx264", style.render.preview, style.render)
     assert x264[:2] == ["-c:v", "libx264"] and "-crf" in x264
+
+
+def test_grab_frame_crops_and_grades_like_render(clips: dict[str, Path]) -> None:
+    from reelbox.contracts import CropBox, GradeStyle
+
+    full = media.grab_frame(clips["ok"], 1.0, 320, 180).astype(int)
+    box = CropBox(x=100, y=40, width=40, height=60)
+    part = media.grab_frame(clips["ok"], 1.0, 40, 60, crop=box).astype(int)
+    assert abs(part - full[40:100, 100:140]).mean() < 4
+    grey = media.grab_frame(clips["ok"], 1.0, 40, 60, crop=box,
+                            grade=GradeStyle(enabled=True, saturation=0.0)).astype(int)
+    assert abs(grey[..., 0] - grey[..., 2]).mean() < 4 < abs(part[..., 0] - part[..., 2]).mean()

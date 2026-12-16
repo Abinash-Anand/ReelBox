@@ -29,10 +29,12 @@ from reelbox.contracts import (
     StoryPick,
     Style,
     Transcript,
+    Verdict,
+    Verdicts,
     utc_now,
 )
 from reelbox.llm import LLMClient, LLMError
-from reelbox.stages import frame, ingest, plan, render, transcribe
+from reelbox.stages import frame, ingest, plan, post, render, transcribe
 from reelbox.store import job_dir, list_jobs, load_artifact, load_job, save_artifact, save_job
 from reelbox.timeline import clip_bounds, output_duration, overlaps
 from reelbox.watch import FolderWatcher, move_to_done, videos_in
@@ -78,6 +80,11 @@ def make_proofreader(style: Style) -> LLMClient | None:
 
 def make_vision(style: Style) -> LLMClient | None:
     """The client that rates and describes clips (tests replace it separately)."""
+    return LLMClient.from_env(style.llm)
+
+
+def make_writer(style: Style) -> LLMClient | None:
+    """The client that writes the post text (tests replace it separately)."""
     return LLMClient.from_env(style.llm)
 
 
@@ -241,6 +248,31 @@ def output_path(job: Job, ctx: StageContext) -> Path:
     return ctx.out_dir / f"{job.source_name}_v{job.version}.mp4"
 
 
+def _optional[M: BaseModel](folder: Path, name: str, model: type[M]) -> M | None:
+    try:
+        return load_artifact(folder, name, model)
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+def _stage_post(job: Job, ctx: StageContext) -> list[str]:
+    """Cover image and post text next to a final Reel (previews get none)."""
+    if ctx.preview or not ctx.style.post.enabled or job.output is None \
+            or job.output.kind != "final":
+        return []
+    folder = ctx.folder(job)
+    edit = _load(folder, plan.PLAN_FILE, EditPlan, "plan")
+    result = post.make_post(
+        folder, Path(job.output.path), edit,
+        _optional(folder, transcribe.TRANSCRIPT_FILE, Transcript),
+        _optional(folder, shots.SHOTS_FILE, Shots), clip_bounds(job.sources),
+        job.output.fps or _job_format(job, ctx)[0].fps,
+        ctx.style, job.title, job.brief, make_vision(ctx.style), make_writer(ctx.style),
+        ctx.refresh_llm, [Path(clip.path) for clip in job.sources],
+        _optional(folder, frame.FRAMING_FILE, JobFraming))
+    return result.warnings
+
+
 def _job_format(job: Job, ctx: StageContext) -> tuple[OutputFormat, list[str]]:
     """The size and rate this run renders at: asked for now, else kept by the job."""
     kept = job.output_format
@@ -286,6 +318,7 @@ STAGES: list[tuple[str, StageFn]] = [
     ("plan", _stage_plan),
     ("frame", _stage_frame),
     ("render", _stage_render),
+    ("post", _stage_post),
 ]
 STAGE_NAMES = [name for name, _ in STAGES]
 
@@ -339,6 +372,11 @@ def _report(job: Job) -> int:
         if job.output is not None:
             label = "Preview" if job.output.kind == "preview" else "Reel"
             print(f"  {label}: {job.output.path} ({job.output.duration_s:.1f} s)")
+            reel = Path(job.output.path)
+            for name, suffix in (("Cover", "_cover.jpg"), ("Post text", "_post.txt")):
+                extra = reel.with_name(reel.stem + suffix)
+                if job.output.kind == "final" and extra.is_file():
+                    print(f"  {name}: {extra}")
         for warning in job.warnings:
             print(f"  Warning: {warning}")
         return 0
@@ -667,6 +705,11 @@ def _eval_one(args: argparse.Namespace, label: str) -> int:
             print(f"    {name:<24}{value:g}")
     for note in report.skipped:
         print(f"  Skipped {note}")
+    said = load_verdicts(jobs_root, report.job_id).verdicts
+    if said:
+        last = said[-1]
+        print(f"  Your verdict ({len(said)} so far): {last.winner}"
+              + (f", \"{last.note}\"" if last.note else ""))
     print(f"  Saved in {folder / evaluate.EVALS_DIR}")
     return 0 if passed == len(report.hard) else 1
 
@@ -688,8 +731,44 @@ def _eval_set(args: argparse.Namespace, label: str) -> int:
     for name in names:
         print(f"  {name:<24}" + "".join(
             f"{_fmt(t.means.get(name)):>12}" for t in totals.values()))
+    wins = []
+    for name in totals:
+        said = [load_verdicts(jobs_root, j).verdicts for j in groups[name]]
+        latest = [v[-1].winner for v in said if v]
+        wins.append(f"{latest.count('reelbox')}/{latest.count('mine')}/{latest.count('tie')}")
+    print(f"  {'verdicts (rb/mine/tie)':<24}" + "".join(f"{w:>12}" for w in wins))
     failed = any(t.hard_passed < t.hard_total for t in totals.values())
     return 1 if failed else 0
+
+
+VERDICTS_FILE = "verdicts.json"  # in jobs/<id>/evals/
+
+
+def load_verdicts(jobs_root: Path, job_id: str) -> Verdicts:
+    folder = job_dir(jobs_root, job_id) / evaluate.EVALS_DIR
+    return _optional(folder, VERDICTS_FILE, Verdicts) or Verdicts()
+
+
+def cmd_verdict(args: argparse.Namespace) -> int:
+    """Save the user's verdict: this Reel against their own edit of the same clips."""
+    jobs_root: Path = args.jobs_dir
+    try:
+        job = load_job(jobs_root, args.job_id)
+        style = job_style(load_style(args.style, job.mood), job)
+    except FileNotFoundError:
+        print(f"No job called {args.job_id}. List jobs with: reelbox status", file=sys.stderr)
+        return 1
+    except StageError as err:
+        print(f"Can't save the verdict: {err}", file=sys.stderr)
+        return 1
+    kept = load_verdicts(jobs_root, job.id)
+    kept.verdicts.append(Verdict(winner=args.winner, note=" ".join(args.note.split()),
+                                 style_digest=evaluate.style_digest(style)))
+    save_artifact(job_dir(jobs_root, job.id) / evaluate.EVALS_DIR, VERDICTS_FILE, kept)
+    tally = {w: sum(v.winner == w for v in kept.verdicts) for w in ("reelbox", "mine", "tie")}
+    print(f"Saved your verdict on {job.id}: {args.winner}. So far: ReelBox {tally['reelbox']},"
+          f" yours {tally['mine']}, tie {tally['tie']}.")
+    return 0
 
 
 def cmd_eval(args: argparse.Namespace) -> int:
@@ -778,6 +857,12 @@ def build_parser() -> argparse.ArgumentParser:
     watch.add_argument("--brief", default=None,
                      help="what to focus on and the vibe, e.g. \"the demo, inspiring\"")
     watch.set_defaults(func=cmd_watch)
+
+    vd = sub.add_parser("verdict", help="say which was better: this Reel or your own edit")
+    vd.add_argument("job_id")
+    vd.add_argument("winner", choices=["reelbox", "mine", "tie"])
+    vd.add_argument("--note", default="", help="what made the difference, in your words")
+    vd.set_defaults(func=cmd_verdict)
 
     ev = sub.add_parser("eval", help="score a finished job (or a tuning set) for tuning")
     ev.add_argument("job_id", nargs="?")
