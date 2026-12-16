@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 import numpy as np
+from numpy.typing import NDArray
 from PIL import Image, ImageDraw
 
 from reelbox import media
@@ -54,6 +55,8 @@ DIRECTION: dict[str, str | None] = {
     "crop_speed_p95": "lower",
     "crop_reversals_per_s": "lower",
     "caption_lag_ms": "lower",
+    "voice_snr_db": "higher",
+    "face_in_frame_share": "higher",
     "shortest_segment_s": None,
     "cuts_per_min": None,
     "zooms_per_min": None,
@@ -63,8 +66,28 @@ DIRECTION: dict[str, str | None] = {
     "scene_shortest_s": None,
     "scene_longest_s": None,
     "transitions": None,
+    "broll_per_min": None,
     "accents_per_min": None,
 }
+
+
+SNR_FRAME_S = 0.05
+DIGITAL_SILENCE_DB = -90.0
+
+
+def voice_snr_db(samples: NDArray[np.float32], rate: int) -> float | None:
+    """Speech level (95th percentile of 50 ms frames) over the noise floor (10th percentile),
+    in dB; digital silence (made, not recorded) is left out. None for too little audio."""
+    n = int(rate * SNR_FRAME_S)
+    frames = len(samples) // n
+    if frames < 20:
+        return None
+    rms = np.sqrt(np.mean(samples[: frames * n].reshape(frames, n) ** 2, axis=1))
+    db = 20 * np.log10(np.maximum(rms, 1e-9))
+    db = db[db > DIGITAL_SILENCE_DB]
+    if len(db) < 20:
+        return None
+    return float(np.percentile(db, 95) - np.percentile(db, 10))
 
 
 def style_digest(style: Style) -> str:
@@ -96,7 +119,7 @@ def cut_times(segments: list[Segment], shift: list[float] | None = None) -> list
     """Output seconds of every cut between segments (a crossfade's start)."""
     times, total = [], 0.0
     for i, seg in enumerate(segments[:-1]):
-        total += seg.duration - (shift[i + 1] if shift else 0.0)
+        total += seg.played - (shift[i + 1] if shift else 0.0)
         times.append(total)
     return times
 
@@ -256,7 +279,8 @@ def evaluate(job: Job, job_dir: Path, style: Style, label: str) -> EvalReport:
         skipped.append("av_sync: the file doesn't give stream lengths")
 
     level = media.measure_loudness(reel, workdir)
-    metrics["loudness_error_lu"] = round(abs(level.integrated - style.render.loudness_lufs), 2)
+    target_lufs = render.audio_style(files.plan, style.render).loudness_lufs
+    metrics["loudness_error_lu"] = round(abs(level.integrated - target_lufs), 2)
     metrics["true_peak_db"] = level.true_peak
     hard["loudness"] = metrics["loudness_error_lu"] <= style.render.loudness_tolerance
     hard["true_peak"] = level.true_peak <= style.render.true_peak_db
@@ -311,17 +335,22 @@ def evaluate(job: Job, job_dir: Path, style: Style, label: str) -> EvalReport:
     if steps:
         metrics["jump_level_step_db_max"] = round(max(steps), 2)
         metrics["jump_level_step_db_mean"] = round(sum(steps) / len(steps), 2)
+    if files.plan.captions:  # speech: how far the voice stands above the room
+        samples, rate = media.load_pcm16(media.extract_audio(reel, workdir / "reel_audio.wav"))
+        snr = voice_snr_db(samples, rate)
+        if snr is not None:
+            metrics["voice_snr_db"] = round(snr, 1)
     length = output_duration(segments, shift)
     hard["length_matches_plan"] = abs(info.duration_s - length) <= 0.1
     metrics["length_s"] = round(length, 2)
     metrics["length_share"] = round(length / style.pacing.max_length_s, 3)
-    metrics["shortest_segment_s"] = round(min(s.duration for s in segments), 2)
+    metrics["shortest_segment_s"] = round(min(s.played for s in segments), 2)
     metrics["cuts_per_min"] = round(len(cuts) / length * 60, 2)
     zooms = sum(len(f.zooms) for f in files.framing.clips)
     metrics["zooms_per_min"] = round(zooms / length * 60, 2)
     metrics["transitions"] = sum(1 for d in shift if d > 0)
     metrics["accents_per_min"] = round(len(accents) / length * 60, 2)
-    scenes = [s.duration for s in segments if s.kind == "scene"]
+    scenes = [s.played for s in segments if s.kind == "scene"]
     if scenes:
         metrics["scene_shortest_s"] = round(min(scenes), 2)
         metrics["scene_longest_s"] = round(max(scenes), 2)
@@ -338,6 +367,22 @@ def evaluate(job: Job, job_dir: Path, style: Style, label: str) -> EvalReport:
     if lags:
         metrics["caption_lag_ms"] = round(sum(lags) / len(lags) * 1000, 1)
 
+    covered = []
+    for shot in files.plan.broll:
+        inside = [s for s in segments if s.kind == "speech" and s.start - tolerance <= shot.start
+                  and shot.end <= s.end + tolerance]
+        a = to_output(segments, shot.start, overlaps=shift)
+        covered.append((a, to_output(segments, shot.end, not_before=a, overlaps=shift)))
+        hard["broll_in_speech"] = hard.get("broll_in_speech", True) and bool(inside)
+    if files.plan.broll:
+        metrics["broll_per_min"] = round(len(files.plan.broll) / length * 60, 2)
+    faces = face_in_frame_share(reel, files.framing, bounds, segments, shift, style,
+                                (width, height), covered)
+    if faces is None:
+        skipped.append("face_in_frame: no speech framed on a face")
+    else:
+        metrics["face_in_frame_share"] = round(faces, 3)
+        hard["face_in_frame"] = faces >= ev.face_share_min
     speed, reversals = crop_motion(files.framing, bounds, segments, fps, ev.jitter_deadband,
                                    shift)
     metrics["crop_speed_p95"] = round(speed, 4)
@@ -347,6 +392,51 @@ def evaluate(job: Job, job_dir: Path, style: Style, label: str) -> EvalReport:
         job_id=job.id, label=label, style_digest=style_digest(style), kind=kind,
         hard=hard, metrics=metrics, skipped=skipped,
     )
+
+
+FACE_PEEKS = (0.25, 0.5, 0.75)  # where in a speech piece the Reel is looked at
+
+
+def _whole_face(detector: frame.YuNetDetector, bgr: NDArray[np.uint8]) -> bool:
+    height, width = bgr.shape[:2]
+    return any(f.x - f.w / 2 >= 0 and f.x + f.w / 2 <= width and f.y - f.h / 2 >= 0
+               and f.y + f.h / 2 <= height for f in detector.detect(bgr))
+
+
+def face_in_frame_share(
+    reel: Path, framing: JobFraming, bounds: Bounds, segments: list[Segment],
+    shift: list[float], style: Style, size: tuple[int, int],
+    covered: list[tuple[float, float]] | None = None,
+) -> float | None:
+    """Share of speech pieces from face-framed clips in which the rendered Reel shows a
+    whole face (YuNet, box inside the frame) at a quarter, half or three quarters of the
+    piece, at full or half check width (YuNet misses some faces at one scale only).
+    Moments under b-roll (`covered`, output seconds) are not looked at.
+    None: nothing to check. Looks at the output itself: the crop is centred on the face
+    path by construction."""
+    ev = style.eval
+    pieces = [s for s in segments
+              if s.kind == "speech" and framing.clips[clip_at(bounds, s.start)].method == "face"]
+    if not pieces:
+        return None
+    pieces = pieces[::max(1, math.ceil(len(pieces) / ev.face_checks_max))]
+    width = min(ev.face_check_px, size[0]) // 2 * 2
+    height = round(width * size[1] / size[0] / 2) * 2
+    detector = frame.YuNetDetector(Path(style.base_dir) / style.framing.face_model,
+                                   style.framing.min_confidence)
+    seen = checked = 0
+    for piece in pieces:
+        peeks = [to_output(segments, piece.start + k * piece.duration, overlaps=shift)
+                 for k in FACE_PEEKS]
+        peeks = [t for t in peeks if not any(a <= t <= b for a, b in covered or [])]
+        checked += bool(peeks)
+        for t in peeks:
+            bgr = np.ascontiguousarray(media.grab_frame(reel, t, width, height)[:, :, ::-1])
+            half = np.ascontiguousarray(bgr[::2, ::2])
+            if _whole_face(detector, bgr) or _whole_face(detector, half):
+                seen += 1
+                break
+    return seen / checked if checked else None
 
 
 def save_report(job_dir: Path, report: EvalReport) -> Path:

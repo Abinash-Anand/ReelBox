@@ -6,6 +6,7 @@ from reelbox.config import load_style
 from reelbox.contracts import EditPlan, StageError, StoryPick, Transcript, Word
 from reelbox.stages.plan import (
     PickError,
+    PlanResult,
     ends_sentence,
     find_fillers,
     find_scenes,
@@ -221,12 +222,28 @@ def test_bad_picks_are_rejected() -> None:
         plan_story(t, short, CAPTIONS, StoryPick(hook=[2]))
 
 
-def test_story_over_the_limit_drops_its_last_sentences() -> None:
+def test_story_over_the_limit_drops_sentences_to_stay_fullest() -> None:
     t = story()
     limit = PACING.model_copy(update={"max_length_s": 5.0})
     result = plan_story(t, limit, CAPTIONS, StoryPick(hook=[2], keep=[0, 1, 3]))
-    assert output_duration(result.plan.segments) <= 5.0
-    assert result.warnings and "left out its last" in result.warnings[0]
+    played = output_duration(result.plan.segments)
+    assert played <= 5.0
+    assert result.warnings and "left out 2 of its sentences" in result.warnings[0]
+    for keep in ([0], [1], [3]):  # no single kept sentence would have filled it more
+        other = plan_story(t, limit, CAPTIONS, StoryPick(hook=[2], keep=keep))
+        if not other.warnings:
+            assert output_duration(other.plan.segments) <= played + 1e-6
+
+
+def test_prompt_gives_played_lengths_and_asks_to_fill() -> None:
+    t = story()
+    sentences = split_sentences(t.words)
+    system, user = story_prompt(t, sentences, PACING, "the news")
+    assert f"aim for\n{PACING.max_length_s * 0.8:.0f} to {PACING.max_length_s:.0f}" in system
+    assert "Creator's brief: the news" in user
+    first = sentences[0]
+    raw = t.words[first[-1]].end - t.words[first[0]].start
+    assert f"[0] ({raw:.1f} s)" not in user or raw < PACING.max_pause_ms / 1000
 
 
 def test_hook_next_to_a_kept_sentence_shares_no_source_time() -> None:
@@ -297,6 +314,60 @@ def test_scenes_shrink_evenly_to_fit_the_length_limit() -> None:
     assert result.plan.captions == [] and result.plan.hook is None
 
 
+def test_a_speechless_clip_keeps_its_steadiest_stretch() -> None:
+    from reelbox.contracts import ClipShots, Shots, ShotSample
+
+    t = _two_talks()
+    # clip 1 (10-30 s) wobbles until 18 s, then holds still
+    samples = [ShotSample(t=10 + i / 10, shake=1.0 if i < 80 else 0.02) for i in range(200)]
+    shots = Shots(clips=[ClipShots(clip=1, samples=samples)])
+    scenes = find_scenes(t, TALK_BOUNDS, PACING, shots, center_weight=0.05)
+    assert len(scenes) == 1 and scenes[0].duration == pytest.approx(PACING.scene_max_s)
+    assert scenes[0].start >= 18.0 - 1e-6  # skips the wobble
+    plain = find_scenes(t, TALK_BOUNDS, PACING)  # no shake known: the middle, as before
+    assert plain[0].start + plain[0].duration / 2 == pytest.approx(20.0)
+    steady = Shots(clips=[ClipShots(clip=1, samples=[ShotSample(t=10 + i / 10, shake=0.02)
+                                                     for i in range(200)])])
+    middle = find_scenes(t, TALK_BOUNDS, PACING, steady, center_weight=0.05)
+    assert middle[0].start + middle[0].duration / 2 == pytest.approx(20.0, abs=0.06)
+
+
+def test_weaker_shots_shorten_first() -> None:
+    t = make([], duration=40.0)
+    bounds = [(0.0, 10.0), (10.0, 20.0), (20.0, 30.0), (30.0, 40.0)]
+    short = PACING.model_copy(update={"max_length_s": 20.0})
+    scenes = find_scenes(t, bounds, short)
+    result = with_scenes(None, scenes, bounds, t, short, looks={0: 9, 1: 3, 2: 6, 3: 6})
+    durations = [s.duration for s in result.plan.segments]
+    assert sum(durations) == pytest.approx(20.0)
+    assert durations[2] == pytest.approx(durations[3])
+    assert durations[0] > durations[2] > durations[1]
+
+
+def test_the_weakest_scene_is_left_out_first() -> None:
+    t = make([("Hi", 0.5, 0.9), ("there.", 1.0, 1.4)], duration=40.0)
+    bounds = [(0.0, 10.0), (10.0, 20.0), (20.0, 30.0), (30.0, 40.0)]
+    tight = PACING.model_copy(update={"max_length_s": 2 + 2 * PACING.scene_min_s})
+    scenes = find_scenes(t, bounds, tight)
+    assert len(scenes) == 3
+    plain = with_scenes(plan_edit(t, tight, CAPTIONS), scenes, bounds, t, tight)
+    rated = with_scenes(plan_edit(t, tight, CAPTIONS), scenes, bounds, t, tight,
+                        looks={1: 8, 2: 2, 3: 7})
+    def clips_of(r: PlanResult) -> list[int]:
+        return sorted({int(s.start // 10) for s in r.plan.segments if s.kind == "scene"})
+    assert clips_of(plain) == [1, 2]  # no looks: the last one goes, as before
+    assert clips_of(rated) == [1, 3]  # the weakest (clip 2) goes
+
+
+def test_clip_notes_reach_the_story_prompt() -> None:
+    t = make([("Snow", 0.0, 0.4), ("fell.", 0.5, 1.0), ("We", 1.5, 1.7), ("walked.", 1.8, 2.4)])
+    _, user = story_prompt(t, split_sentences(t.words), PACING, None,
+                           ["Clip 1: a river at sunset."])
+    assert "What the clips show" in user and "Clip 1: a river at sunset." in user
+    _, bare = story_prompt(t, split_sentences(t.words), PACING)
+    assert "What the clips show" not in bare
+
+
 def test_speech_padding_never_spills_into_the_next_clip() -> None:
     t = make([("Hi", 0.5, 0.9), ("there.", 1.0, 1.4), ("Next", 2.2, 2.6), ("clip.", 2.7, 3.0)],
              duration=6.0)
@@ -345,6 +416,27 @@ def test_playful_accents_never_exceed_their_cap_per_minute() -> None:
     assert plan_accents(plan, bounds, off) == []
 
 
+def test_transition_is_shortened_or_dropped_to_keep_the_last_caption_readable() -> None:
+    from reelbox.contracts import CaptionChunk, EditPlan, Segment
+    from reelbox.stages.plan import plan_transitions
+
+    serene = load_style(mood="serene").transitions  # 0.7 s crossfade
+    bounds = [(0.0, 30.0), (30.0, 60.0)]
+
+    def plan_with(caption_start: float) -> EditPlan:
+        return EditPlan(
+            segments=[Segment(start=2, end=8), Segment(start=33, end=39, kind="scene")],
+            captions=[CaptionChunk(start=caption_start, end=7.9, lines=["in deep sleep"],
+                                   word_indices=[0])],
+        )
+
+    [roomy] = plan_transitions(plan_with(5.0), bounds, serene, 0.7)
+    assert roomy.duration_s == 0.7
+    [short] = plan_transitions(plan_with(7.0), bounds, serene, 0.7)
+    assert short.duration_s == 0.3  # 1.0 s shown, 0.7 s must stay
+    assert plan_transitions(plan_with(7.25), bounds, serene, 0.7) == []  # no room: a cut
+
+
 def test_transitions_go_where_the_reel_jumps() -> None:
     from reelbox.contracts import EditPlan, Segment
     from reelbox.stages.plan import plan_emphasis, plan_transitions
@@ -378,7 +470,7 @@ def test_key_points_are_the_hook_questions_and_numbers() -> None:
 
 def test_a_caption_never_spans_a_scene_put_between_its_words() -> None:
     from reelbox.contracts import CaptionChunk, Segment
-    from reelbox.stages.plan import PlanResult
+
 
     # "Old town" ends clip 1, "so quiet." starts clip 3, after speechless scenery: a plan made
     # before the scenes go in can hold all four words in one caption
@@ -439,3 +531,35 @@ def test_a_lone_word_before_a_cut_takes_the_next_words() -> None:
         shown = to_output(segments, b.start) - to_output(segments, a.start)
         assert shown >= crisp.captions.min_duration_s - 1e-9, chunks
     assert [i for c in chunks for i in c.word_indices] == list(range(len(spec)))
+
+
+def test_last_caption_holds_into_the_pause_after_it() -> None:
+    from reelbox.contracts import CaptionChunk, EditPlan, Segment, Transcript, Word
+    from reelbox.stages.plan import hold_short_captions
+
+    words = [Word(text=t, start=s, end=s + 0.25, probability=0.9)
+             for t, s in [("or", 18.04), ("not.", 18.3), ("And", 18.9)]]
+    t = Transcript(language="en", language_probability=1, duration_s=30, backend="x",
+                   model="x", words=words)
+    cap = CaptionChunk(start=18.04, end=18.6, lines=["or not."], word_indices=[0, 1])
+    plan = EditPlan(segments=[Segment(start=10, end=18.6)], captions=[cap])
+    held = hold_short_captions(plan, t, [(0.0, 30.0)], 0.7)
+    assert held.segments[0].end == pytest.approx(18.74)
+    assert held.captions[0].end == pytest.approx(18.74)
+    tight = hold_short_captions(plan, t, [(0.0, 18.65)], 0.7)  # the clip ends first
+    assert tight.segments[0].end == pytest.approx(18.65)
+    early = words[2].model_copy(update={"start": 18.62})
+    soon = t.model_copy(update={"words": [*words[:2], early]})
+    assert hold_short_captions(plan, soon, [(0.0, 30.0)], 0.7).segments[0].end == 18.62
+
+
+def test_a_slowed_scene_stays_within_scene_max_as_played() -> None:
+    t = _two_talks()
+    scenes = find_scenes(t, TALK_BOUNDS, PACING, speeds={1: 0.5})
+    assert len(scenes) == 1 and scenes[0].speed == 0.5
+    assert scenes[0].played == pytest.approx(PACING.scene_max_s)
+    assert scenes[0].duration == pytest.approx(PACING.scene_max_s / 2)
+    short = PACING.model_copy(update={"max_length_s": 6.0})
+    result = with_scenes(None, scenes, TALK_BOUNDS, make([], duration=38.0), short)
+    assert output_duration(result.plan.segments) == pytest.approx(6.0)
+    assert result.plan.segments[0].speed == 0.5  # shrinking keeps the slow motion

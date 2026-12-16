@@ -18,6 +18,8 @@ def fake_whisper(monkeypatch: pytest.MonkeyPatch) -> FakeTranscriber:
     monkeypatch.setattr(cli, "make_transcriber", lambda style: fake)
     monkeypatch.setattr(cli, "make_face_detector", lambda style: None)
     monkeypatch.setattr(cli, "make_llm", lambda style: None)  # never call a real API
+    monkeypatch.setattr(cli, "make_proofreader", lambda style: None)
+    monkeypatch.setattr(cli, "make_vision", lambda style: None)
     return fake
 
 
@@ -188,9 +190,11 @@ class FakeLLM:
     def __init__(self, *answers: dict[str, object] | Exception) -> None:
         self.answers = list(answers)
         self.calls = 0
+        self.users: list[str] = []
 
     def chat_json(self, system: str, user: str, model: str | None = None) -> dict[str, object]:
         self.calls += 1
+        self.users.append(user)
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
@@ -223,6 +227,48 @@ def test_llm_hook_goes_first_and_its_answer_is_reused(
     assert _run(tmp_path, "rerun", job.id, "--from", "plan", "--refresh-llm") == 0
     assert llm.calls == 2
     assert _plan(tmp_path, job.id).hook.start < 3.0  # type: ignore[union-attr]
+
+
+def test_brief_goes_to_the_model_and_a_new_brief_asks_again(
+    clips: dict[str, Path], tmp_path: Path, fake_whisper: FakeTranscriber,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_whisper.words = THREE_SENTENCES
+    llm = FakeLLM({"hook": [2], "keep": [0], "reason": "a"},
+                  {"hook": [1], "keep": [], "reason": "b"})
+    monkeypatch.setattr(cli, "make_llm", lambda style: llm)
+    assert _run(tmp_path, "run", str(clips["ok"]), "--brief", "  the  demo, inspiring ") == 0
+    [job] = list_jobs(tmp_path / "jobs")
+    assert job.brief == "the demo, inspiring"
+    assert "Creator's brief: the demo, inspiring" in llm.users[0]
+    assert _run(tmp_path, "rerun", job.id, "--from", "plan") == 0
+    assert llm.calls == 1  # same brief: the saved answer is reused
+    assert _run(tmp_path, "rerun", job.id, "--from", "plan", "--brief", "calm") == 0
+    assert llm.calls == 2 and "Creator's brief: calm" in llm.users[1]
+    assert load_job(tmp_path / "jobs", job.id).brief == "calm"
+
+
+def test_length_limits_the_reel_and_is_kept_on_rerun(
+    clips: dict[str, Path], tmp_path: Path, fake_whisper: FakeTranscriber,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake_whisper.words = [  # 8 short sentences inside the 6 s clip
+        Word(text=t, start=0.2 + 0.7 * i + 0.3 * k, end=0.45 + 0.7 * i + 0.3 * k, probability=0.9)
+        for i in range(8) for k, t in enumerate(("Point", "made."))
+    ]
+    assert _run(tmp_path, "run", str(clips["ok"])) == 0
+    [job] = list_jobs(tmp_path / "jobs")
+    full = sum(s.duration for s in _plan(tmp_path, job.id).segments)
+    assert _run(tmp_path, "rerun", job.id, "--from", "plan", "--length", "5") == 0
+    short = sum(s.duration for s in _plan(tmp_path, job.id).segments)
+    assert short <= 5.0 + 1e-6 < full
+    assert load_job(tmp_path / "jobs", job.id).length_s == 5
+    assert _run(tmp_path, "rerun", job.id, "--from", "render") == 0  # kept
+    assert sum(s.duration for s in _plan(tmp_path, job.id).segments) == short
+    assert _run(tmp_path, "rerun", job.id, "--from", "frame", "--length", "6") == 0
+    assert "--from plan" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        _run(tmp_path, "run", str(clips["ok"]), "--length", "2")
 
 
 def test_llm_failure_falls_back_to_rules_with_a_warning(

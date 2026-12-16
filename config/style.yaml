@@ -4,7 +4,8 @@
 transcription:
   model: medium         # faster-whisper size: tiny, base, small, medium, large-v3 (medium: tuning log)
   device: auto          # auto, cpu or cuda
-  compute_type: int8    # int8 is fast on CPU; float16 on a GPU
+  compute_type: int8    # on the CPU: int8 is fast
+  gpu_compute_type: float16  # on an NVIDIA GPU (device auto finds it; falls back to the CPU)
   languages: [en, de]   # languages you record in; others get a warning
   beam_size: 5
   echo_max_probability: 0.5   # a low-confidence word repeating the previous word's end ("textbook. book.")
@@ -12,6 +13,8 @@ transcription:
   trim_floor_margin_db: 6     # word edges within 6 dB of the room's noise floor are silence: trimmed
   trim_below_db: 25           # ...and only ever 25+ dB under the speech level (0 = no trimming)
   trim_min_word_ms: 60        # ...but a word keeps at least this long
+  vad: true                   # only stretches a voice detector hears as speech go to Whisper
+  vad_min_silence_ms: 2000    # (wind and traffic gave invented words: "Волк", "Thanks for watching!")
 
 pacing:
   max_pause_ms: 350       # gaps between words longer than this are shortened to it
@@ -41,6 +44,8 @@ captions:
   outline_px: 6
   shadow_px: 0
   line_spacing: 1.15
+  highlight: false        # the spoken word takes highlight_color, word by word (crisp, playful)
+  highlight_color: "#FFD400"
 
 # Instagram Reels UI covers these fractions of the frame (handle, caption, buttons).
 safe_zone:
@@ -72,10 +77,12 @@ motion:
   drift_scale_min: 1.02
   drift_scale_max: 1.05
   drift_speed: 0.006      # scale change per second (1.02 -> 1.05 takes 5 s)
+  scene_speed: 1.0        # slow motion on speechless clips (0.5 = half speed); 1 = off
+  slow_min_frame_share: 0.95  # ...only when the clip has the frames (60 fps clip, 30 fps Reel)
 
 # Where the Reel jumps (another clip, or after a hook moved to the front).
 transitions:
-  kind: cut               # cut, crossfade, or dip (through black)
+  kind: cut               # cut, crossfade, dip (through black), zoom, whip or blur
   duration_ms: 400        # the pieces overlap this long, so the Reel gets shorter
   at_clip_changes: true
   after_hook: false
@@ -90,6 +97,8 @@ graphics:
   title_in_ms: 300
   title_hold_ms: 2200
   title_out_ms: 400
+  title_outline_px: null  # null: the same outline as captions
+  title_blur: 0           # >0 softens the outline into a halo that reads on bright sky
   callouts: false         # a short accent bar above the caption at key points
   callout_width_px: 90
   callout_height_px: 10
@@ -99,7 +108,61 @@ graphics:
   accent_pop_ms: 120
   accent_min_letters: 5   # shorter words (without digits) aren't accented
 
-# Hook and story selection. Only the transcript text is sent, never video or audio.
+# Voice cleanup for Reels with speech (scenery keeps its natural sound); 0 = that step off.
+voice:
+  enabled: true
+  highpass_hz: 80             # rumble, handling noise, wind thumps
+  denoise_db: 12              # FFT noise reduction (afftdn), tracking the room's noise
+  denoise_floor_db: -50
+  deess: 0.3                  # tames sharp "s" sounds
+  compress_ratio: 2.5         # evens loud and soft words...
+  compress_threshold_db: -24  # ...above this level
+  presence_db: 2              # a little lift around 3 kHz for clarity
+
+# The colour grade, applied before captions so the text keeps its own colours. Moods set it.
+grade:
+  enabled: false
+  contrast: 1.0       # eq contrast; 1 = as shot
+  saturation: 1.0
+  brightness: 0.0
+  gamma: 1.0          # above 1 lifts the shadows
+  temperature: 6500   # kelvin; lower = warmer, 6500 = as shot
+  vignette: 0.0       # lens angle in radians (0.5 subtle, 0.8 strong); 0 = off
+  sharpen: 0.0        # unsharp amount on luma; 0 = off
+
+# How scenery is judged (plan stage, saved as shots.json). GWDG's vision model rates each clip
+# 0-10 and describes it (the story model reads the descriptions); camera shake is measured
+# here, so a speechless clip keeps its steadiest stretch. Weaker clips shorten first.
+shots:
+  enabled: true
+  vision: true
+  stills_per_clip: 6
+  sample_fps: 10          # shake: frames compared per second
+  analysis_px: 192        # shake: frames squeezed to this square
+  center_weight: 0.05     # steady stretches tie towards the clip's middle
+
+# B-roll (--broll <folder>): GWDG describes each clip/photo and matches them to sentences;
+# matches are shown over the talk while the voice and captions carry on.
+broll:
+  enabled: true
+  lead_s: 0.2     # starts this long after the sentence's first word
+  min_s: 1.2      # less room than this: no b-roll there
+  max_s: 3.0
+  per_min: 6      # at most 6 per minute of Reel
+  stills: 3       # stills of a video GWDG sees to describe it
+  fade_s: 0.15    # fades in and out over the talk
+
+# GWDG proofreads the transcript: misheard names and terms are fixed, one word for one word
+# (timing kept). The second opinion sends the audio to GWDG Whisper (whisper-large-v3).
+proofread:
+  enabled: true
+  word_list: words.txt        # names and terms spelled right, one per line (config/words.txt)
+  second_opinion: true
+  transcription_model: whisper-large-v3
+  max_audio_s: 600
+  min_similarity: 0.4         # off the word list: the second opinion must have heard the fix, and it must look alike
+
+# Hook and story selection (sends the transcript text). GWDG may also get video, frames and audio: SPEC, GWDG first.
 llm:
   enabled: true
   base_url: https://chat-ai.academiccloud.de/v1
@@ -108,6 +171,12 @@ llm:
   temperature: 0.2
   timeout_s: 90
   max_retries: 3
+  vision_model: gemma-4-31b-it   # stills: fastest of 3 tried (2 s), sensible scores (MEMO)
+  video_model: glm-5.3-flash     # short clips: 4 s for 3 s of video; qwen3.8-27b took 7 s
+  frame_height: 512
+  clip_height: 360
+  clip_fps: 4
+  clip_max_s: 6
 
 render:
   resolution: 1080p        # default size: 1080p, 2k or 4k (reelbox run --resolution ...)
@@ -123,8 +192,12 @@ render:
   final:   {preset: medium, scale_flags: lanczos}
   preview: {width: 540, height: 960, crf: 30, preset: ultrafast, scale_flags: fast_bilinear}
   preview_max_fps: 30      # previews stay quick to make
+  encoder: auto            # auto (NVIDIA NVENC when it works, else CPU), cpu or nvenc
+  nvenc_preset: p5         # NVENC speed/quality: p1 fastest ... p7 best
   audio_bitrate: 320k      # AAC overshoots peaks less at higher bitrates (MEMO)
   loudness_lufs: -14
+  level_match_max_db: 6    # speech pieces meet at one level (jumps were 2-4 dB apart)
+  ambient_lufs: -30        # a Reel with no speech: wind and steps stay soft under an Instagram song
   true_peak_db: -1.0       # checked on the encoded file, after AAC
   loudness_tolerance: 1.0  # integrated loudness may miss loudness_lufs by this much
   peak_retries:            # if the encoded file peaks too high: re-encode the audio only, in order
@@ -149,3 +222,6 @@ eval:
   contact_tile_width: 180
   contact_columns: 8
   same_within: 0.01           # before/after table: changes under 1% count as "same"
+  face_share_min: 0.8         # face_in_frame passes when 80% of checked speech pieces show a whole face
+  face_check_px: 1080         # Reel frames are checked this wide (540 missed small stage faces)
+  face_checks_max: 24

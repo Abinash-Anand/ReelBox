@@ -9,6 +9,8 @@ pacing:
   max_length_s: 40
 
 captions:
+  highlight: true
+  highlight_color: "#7CFF6B"   # bright green, so the yellow accent pops stand apart
   max_chars: 14
   max_duration_s: 1.8
 
@@ -21,7 +23,7 @@ motion:
   drift: "off"
 
 transitions:
-  kind: dip
+  kind: whip
   duration_ms: 240
   at_clip_changes: true
   after_hook: true
@@ -31,3 +33,10 @@ graphics:
   accent_pop: 1.1
   accent_pop_ms: 110
   accent_min_letters: 6
+
+grade:                # bright and saturated
+  enabled: true
+  contrast: 1.05
+  saturation: 1.22
+  brightness: 0.02
+  sharpen: 0.4

@@ -12,7 +12,7 @@ small fixes don't.
 - [x] D2. Default output: 1080p at the source's fps, capped at 60.
 - [x] D3. Title-card text from `--title`.
 - [x] D4. A subfolder dropped into a watch folder = one multi-clip Reel.
-- [ ] D5. User's "Stuttgart in winter" clips: not uploaded yet. Stand-ins meanwhile: the hackathon talk split into parts, and generated speechless scenery clips.
+- [x] D5. User's "Stuttgart in winter" clips: 6 clips uploaded 2026-12-15 (kept in scratch, not in git).
 
 ## Phase 0: Housekeeping
 - [x] Fix the mypy error in `tests/test_frame.py:103` (`list` passed where `Sequence` is wanted). Done when: `mypy src tests` is clean.
@@ -56,6 +56,53 @@ setting behind it → change one thing → rerun from the earliest affected stag
 `--from frame`, model answers stay cached) → keep only if hard checks hold and the target metric
 or the frames improve on both the tuning and held-out clips; otherwise revert. One MEMO row each.
 - [x] Hackathon talk, `crisp`: tuned on the first half, held out the second (`<scratchpad>/tune/clips.yaml`). Six iterations (MEMO tuning log): short end captions, loudness metric fixed (it measured speech, not edits), small-face base zoom, Whisper medium with silent word edges trimmed, lone captions take neighbouring words. Both halves 13/13.
-- [ ] Stuttgart winter batch, `serene`: waiting for the clips (D5). Stand-in (talk parts + generated scenery) 13/13 with title and crossfades.
+- [x] Stuttgart winter batch, `serene`: the user's 6 clips (MEMO it7 and the Stuttgart row): voice detection, soft background sound for speechless Reels, a bigger serene title with balanced lines. 12/12, 28.2 s.
 - [x] `calm` and `playful` on stand-ins (multi-clip calm 12/12; full talk playful 13/13, 14.6 cuts/min, accents spaced). To repeat on the user's own clips when they come.
 - [x] Results and final settings recorded in MEMO and SPEC.
+
+## Phase 7+: production-ready Reels, GWDG first (planned 2026-12-15)
+Goal: a Reel the user posts after only adding a song in Instagram. AI work goes to GWDG (text, images,
+video, audio models); the laptop (RTX 3050 Ti 4 GB, 16 GB RAM) does only what GWDG can't.
+
+## Phase 7: First real Reel and the user's controls
+- [~] Make a Reel from the user's clips with today's version (done: Stuttgart, 6 clips, serene); the user compares it with their CapCut edit; gaps go in MEMO.
+- [x] `--length <s>`: target length on run/rerun/watch (counts transition overlaps; the model sees played sentence lengths and is asked to fill 80–100%).
+- [x] `--brief "..."`: focus and vibe in the user's words, sent to the story model (a new brief asks again; the same one reuses the saved answer).
+
+## Phase 8: GWDG as the AI backend
+- [x] GWDG transcription: only `whisper-large-v3` works (other names give garbage) and it returns no word times (one segment per ~10 s), so local Whisper stays for timing; GWDG's text is a second opinion for caption proofreading (Phase 10).
+- [x] Media client: `media.proxy_still/proxy_clip`, `llm.Attachment`, `llm.ask_cached` (answers in `jobs/<id>/llm/<name>.json`); `llm.vision_model` gemma-4-31b-it, `llm.video_model` glm-5.3-flash.
+
+## Phase 9: Clean voice
+- [x] Voice cleanup (`voice:`: high-pass 80 Hz, afftdn 12 dB, de-esser, 2.5:1 compressor, +2 dB presence) for Reels with speech; eval `voice_snr_db`. Tune 21.7 -> 22.9, held-out 33.1 -> 36.5, full talk 29.7 -> 31.8 dB; levels unchanged (−14 LUFS, song added in Instagram on top). Echo removal: no ffmpeg filter does it well; left.
+
+## Phase 10: Captions at CapCut level
+- [x] The spoken word lights up (`captions.highlight`, crisp yellow, playful green; one ASS event per word from `CaptionChunk.word_starts`); playful accents still pop key words.
+- [x] Proofreading (`proofread.py`, `config/words.txt`): GWDG fixes misheard words one for one; a fix needs the word list, or GWDG Whisper hearing the same word and looking alike. Talk: "steps down" -> "count", "sedation" -> "suggestions"; a rewrite ("Yeah" -> "suggestions") refused.
+- [ ] Optional emoji on key words: parked. libass draws no colour emoji; it needs PNG overlays (with Phase 13's overlay work).
+
+## Phase 11: Look
+- [x] Colour grade per mood (`grade:`: eq contrast/saturation/gamma, colortemperature, unsharp, vignette; before captions). Serene warm 5800 K + vignette 0.45; crisp contrast + sharpen; calm soft and warm; playful saturated.
+- [x] Transitions `zoom`, `whip`, `blur` (xfade zoomin, smoothleft, hblur) besides crossfade and dip; playful now whips. Zoom needs ≥ 0.3 s: at 0.12 s it jumps. Sound effects: parked with music (not confirmed).
+- [x] Level matching (`render.level_match_max_db` 6): speech pieces ≥ 1.5 s are moved toward their median level. Full talk jump step 2.6 -> 1.8 dB; talkA unchanged (its pieces already within 0.5 dB, the step is within a piece).
+
+## Phase 12: Visual intelligence (GWDG vision and video models)
+- [x] Shot scoring (`shots.py`, `shots:`, design in `docs/features/visual-intelligence.md`): GWDG gemma rates each clip 0–10 (it gives every still of one clip the same score, so it ranks clips, not moments); local phase-correlation shake picks the steadiest window of a speechless clip; weaker clips shorten first and are left out first. Stuttgart: sunset (7) 6.6 -> 7.0 s, path (4) 3.5 -> 3.0 s, wobbly first second skipped. Sharpness dropped: flat inside a clip, not comparable across clips.
+- [x] Clip descriptions go to the story model ("What the clips show"); it still picks sentences only.
+- [x] Eval `face_in_frame` (hard): YuNet on the rendered Reel at ¼, ½, ¾ of each face-framed speech piece, full and half width; 80% of pieces must show a whole face. Talk, multi, tune, held-out: 1.0.
+
+## Phase 13: B-roll and effects
+- [x] B-roll (`--broll <folder>`, `broll.py`, design in `docs/features/b-roll.md`): GWDG describes each clip/photo, the story model matches sentences and names the word; shots start at that word inside its speech, fade in and out, voice and captions carry on. Talk with 4 files: the floor plan on "different zones here", the watch app on "smartwatch … alerts you", both Stuttgart clips rightly unused; 15/15.
+- [ ] Text behind the subject (person cut-out): parked, to confirm with the user. Needs a person-segmentation model on the laptop (GWDG has none), a new dependency and per-frame work; a title over scenery has no person to go behind.
+- [x] Slow motion on scenery (`motion.scene_speed`, serene 0.5): `Segment.speed`, timeline counts played length, render takes frames at rate/speed (real frames only: needs a 60 fps clip in a 30 fps Reel) and `atempo` on the sound. Stuttgart c3 (60 fps bridge) 2.1 s -> 4.2 s slowed; scenes no longer squeezed under 3 s. Speed ramps (gradual change) not built: constant speed per scene keeps the time mapping linear.
+
+## Phase 14: The laptop
+- [x] GPU options with CPU fallback: `render.encoder: auto` (one test encode decides NVENC, a failed NVENC render is redone with libx264 and warned), `transcription.device: auto` + `gpu_compute_type: float16` (a CUDA failure, e.g. missing cuDNN, reruns Whisper on the CPU and warns). Tested here on the fallback paths only (no GPU in the container).
+- [ ] Measure on the RTX 3050 Ti (needs the laptop): Whisper medium and the render of the full talk, CPU vs GPU. Here (4 CPUs): Whisper medium about 12 s per 30 s of audio; the 30 s talk Reel renders in about 1 min. For Whisper on the GPU, faster-whisper needs CUDA 12 cuBLAS and cuDNN 9 (its README: `pip install nvidia-cublas-cu12 nvidia-cudnn-cu12`).
+
+## Phase 15: Ready to post, and the user's taste
+- [ ] Cover frame, post text and hashtags.
+- [ ] Comparison loop: the user's CapCut edit vs ReelBox, their verdict saved and turned into eval checks.
+
+## Parked
+- Music (pick, duck under the voice, cut on the beat): the user adds the song in Instagram (SPEC decision, 2026-12-15).

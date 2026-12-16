@@ -11,9 +11,16 @@ reelbox watch <folder>: watch.FolderWatcher hands out each settled video -> cli.
    v  src/reelbox/stages/ingest.py :: create_job(), check_input()   (M1, built)
 [jobs/<id>/job.json]          schema: Job  (written only by cli.run_pipeline via store.save_job)
    |
-   v  src/reelbox/stages/transcribe.py :: transcribe()      (M2, built)
-[jobs/<id>/audio.wav, transcript.json]   schema: Transcript
+   v  src/reelbox/stages/transcribe.py :: transcribe()      (M2, built; Silero voice detection)
+   |     src/reelbox/proofread.py :: proofread(): GWDG Whisper second opinion + word list -> one-for-one word fixes
+[jobs/<id>/audio.wav, transcript.json, llm/second_opinion.json, llm/proofread.json]   schema: Transcript, CachedAnswer
    |
+   |     src/reelbox/shots.py :: measure_shots(): camera shake per speechless clip (media.gray_frames)
+   |       + GWDG vision look 0-10 and description per clip (6 stills) -> find_scenes / with_scenes / story_prompt
+[jobs/<id>/shots.json, llm/shots_<n>.json]   schema: Shots, CachedAnswer
+   |     src/reelbox/broll.py :: plan_broll() (--broll): GWDG describes each file, the story model matches
+   |       sentences (and the word) -> EditPlan.broll; render overlays them (media.Overlay) before grade and captions
+[llm/broll_<n>.json, llm/broll_match.json]   schema: CachedAnswer
    v  src/reelbox/stages/plan.py :: plan_edit() (rules), plan_story() (LLM pick)   (M3, M5 built)
    |     cli._story_plan: numbered sentences -> llm.LLMClient (GWDG) -> StoryPick; any failure -> rules + warning
 [jobs/<id>/llm_pick.json]     schema: CachedPick  (reused while model + prompt are unchanged; --refresh-llm asks again)
@@ -38,10 +45,12 @@ reelbox watch <folder>: watch.FolderWatcher hands out each settled video -> cli.
 | `save_job`, `load_job`, `list_jobs`, `jobs_for_hash`, `save_artifact`, `load_artifact` | `src/reelbox/store.py` | via `tests/test_ingest.py`, `tests/test_cli.py` |
 | `transcribe`, `Transcriber`, `FasterWhisperBackend`, `clean_words`, `merge_echoes` | `src/reelbox/stages/transcribe.py` | `tests/test_transcribe.py` (`-m slow`: real Whisper) |
 | `plan_edit`, `plan_story`, `split_sentences`, `story_prompt`, `PickError`, `build_segments`, `build_captions`, `find_fillers`, `wrap` | `src/reelbox/stages/plan.py` | `tests/test_plan.py` |
+| `measure_shots`, `camera_shake`, `best_start`, `looks_by_clip`, `clip_notes` | `src/reelbox/shots.py` | `tests/test_shots.py` |
+| `plan_broll`, `broll_files`, `describe`, `read_matches`, `place`, `kept_sentences` | `src/reelbox/broll.py` | `tests/test_broll.py` |
 | `plan_framing`, `FaceDetector`, `YuNetDetector`, `smooth_path`, `lift_scale`, `plan_zooms`, `center_crop` | `src/reelbox/stages/frame.py` | `tests/test_frame.py` (`-m slow`: real YuNet) |
 | `render`, `layout_captions`, `write_ass`, `snap_segments`, `crop_commands`, `zoom_expression` | `src/reelbox/stages/render.py` | `tests/test_render.py` |
 | `LLMClient`, `LLMError`, `extract_json` (GWDG, OpenAI-compatible; stdlib HTTP) | `src/reelbox/llm.py` | `tests/test_llm.py` |
-| `run_pipeline`, `STAGES`, `StageContext`, `make_transcriber`, `make_face_detector`, `make_llm`, `_story_plan`, `main` | `src/reelbox/cli.py` | `tests/test_cli.py` (fake Whisper) |
+| `run_pipeline`, `STAGES`, `StageContext`, `make_transcriber`, `make_face_detector`, `make_llm`, `make_vision`, `_story_plan`, `main` | `src/reelbox/cli.py` | `tests/test_cli.py` (fake Whisper) |
 
 ## Isolation rules
 - Stages import contracts from `src/reelbox/contracts.py`, never from each other.

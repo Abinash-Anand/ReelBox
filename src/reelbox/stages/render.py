@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import shutil
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
 
@@ -195,14 +195,16 @@ def layout_captions(
 
 
 def _wrap_title(text: str, max_chars: int) -> list[str]:
-    """At most two lines; a second line takes the rest."""
+    """One line if it fits, else two lines as even as possible ("Winter evenings" /
+    "in Stuttgart", not "Winter evenings in" / "Stuttgart"). A title too long for two
+    lines puts the rest on the second; the size then shrinks to fit."""
     words = text.split()
-    first: list[str] = []
-    while words and len(" ".join([*first, words[0]])) <= max_chars:
-        first.append(words.pop(0))
-    if not first and words:
-        first.append(words.pop(0))
-    return [" ".join(first)] + ([" ".join(words)] if words else [])
+    if len(words) < 2 or len(text) <= max_chars:
+        return [text]
+    splits = [(" ".join(words[:k]), " ".join(words[k:])) for k in range(1, len(words))]
+    fitting = [s for s in splits if len(s[0]) <= max_chars] or splits[:1]
+    first, rest = min(fitting, key=lambda s: (max(len(s[0]), len(s[1])), -len(s[0])))
+    return [first, rest]
 
 
 def layout_title(text: str, style: Style) -> TitleLayout | None:
@@ -213,7 +215,8 @@ def layout_title(text: str, style: Style) -> TitleLayout | None:
     gfx, cap = style.graphics, style.captions
     zone = safe_box(style.safe_zone)
     font = font_path(style)
-    pad = cap.outline_px + cap.shadow_px
+    outline = cap.outline_px if gfx.title_outline_px is None else gfx.title_outline_px
+    pad = outline + cap.shadow_px + gfx.title_blur
     max_width = (zone.right - zone.left) - 2 * pad
     lines = _wrap_title(_ass_text(text), gfx.title_max_chars)
     size = gfx.title_font_size
@@ -261,14 +264,37 @@ def _ass_text(text: str) -> str:
     return text.replace("\\", "/").replace("{", "(").replace("}", ")")
 
 
-def _accented(lines: list[str], accent: Accent, color: str, base: str) -> str:
-    out = []
+def _words_text(lines: list[str], lit: int | None, accent: Accent | None,
+                hl: str, accent_color: str, base: str) -> str:
+    """Caption text with word `lit` (counted across lines) in the highlight colour and the
+    accent word in the accent colour."""
+    out, n = [], 0
     for li, line in enumerate(lines):
-        words = [_ass_text(w) for w in line.split(" ")]
-        if li == accent.line and accent.word < len(words):
-            words[accent.word] = f"{{\\1c{color}&}}{words[accent.word]}{{\\1c{base}&}}"
+        words = []
+        for wi, word in enumerate(line.split(" ")):
+            text = _ass_text(word)
+            if n == lit:
+                text = f"{{\\1c{hl}&}}{text}{{\\1c{base}&}}"
+            elif accent is not None and li == accent.line and wi == accent.word:
+                text = f"{{\\1c{accent_color}&}}{text}{{\\1c{base}&}}"
+            words.append(text)
+            n += 1
         out.append(" ".join(words))
     return r"\N".join(out)
+
+
+def caption_word_times(
+    chunks: list[CaptionChunk], layouts: list[CaptionLayout], segments: list[Segment],
+    shift: list[float] | None,
+) -> dict[int, list[float]]:
+    """Output seconds of each caption's words, for the word highlight."""
+    out: dict[int, list[float]] = {}
+    for lay in layouts:
+        starts = chunks[lay.chunk].word_starts
+        if starts:
+            out[lay.chunk] = [to_output(segments, t, not_before=lay.start - 0.05, overlaps=shift)
+                              for t in starts]
+    return out
 
 
 def write_ass(
@@ -279,7 +305,10 @@ def write_ass(
     title: TitleLayout | None = None,
     emphasis: set[int] | frozenset[int] = frozenset(),
     accents: list[Accent] | None = None,
+    word_times: dict[int, list[float]] | None = None,
 ) -> Path:
+    """The captions (one event per spoken word when `word_times`, output seconds per caption
+    word, is given and highlighting is on), callouts and the title card as an ASS file."""
     cap, gfx = style.captions, style.graphics
     zone = safe_box(style.safe_zone)
     margin_v = round(CANVAS_H - zone.bottom + cap.outline_px + cap.shadow_px)
@@ -305,23 +334,34 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     y = round(zone.bottom - cap.outline_px - cap.shadow_px)
     events = []
     accent_color, base_color = _ass_color(gfx.accent_color), _ass_color(cap.color)
+    hl_color = _ass_color(cap.highlight_color)
     by_chunk = {a.chunk: a for a in accents or []}
     for lay in layouts:
         if lay.end - lay.start <= 0:
             continue
         span = f"{_ass_time(lay.start)},{_ass_time(lay.end)}"
         accent = by_chunk.get(lay.chunk)
+        pop_tags = ""
         if accent is not None:
-            text = _accented(lay.lines, accent, accent_color, base_color)
             pop, ms = round(lay.pop * 100), gfx.accent_pop_ms
-            text = (f"{{\\t(0,{ms},\\fscx{pop}\\fscy{pop})"
-                    f"\\t({ms},{2 * ms},\\fscx100\\fscy100)}}" + text)
-        else:
-            text = r"\N".join(_ass_text(line) for line in lay.lines)
-        events.append(
-            f"Dialogue: 0,{span},Caption,,0,0,0,,"
-            f"{{\\an2\\pos({x},{y})\\fs{lay.font_size}}}{text}"
-        )
+            pop_tags = (f"\\t(0,{ms},\\fscx{pop}\\fscy{pop})"
+                        f"\\t({ms},{2 * ms},\\fscx100\\fscy100)")
+        times = (word_times or {}).get(lay.chunk, []) if cap.highlight else []
+        # One event per word while it is spoken (the first from the caption's start);
+        # a word starting at or after the caption's end is never lit.
+        starts = [lay.start] + [max(t, lay.start) for t in times[1:]]
+        pieces = [(k, a, b) for k, (a, b) in enumerate(zip(starts, [*starts[1:], lay.end],
+                                                            strict=True)) if b > a]
+        if not times or not pieces:
+            pieces = [(-1, lay.start, lay.end)]
+        for k, a, b in pieces:
+            lit = k if k >= 0 else None
+            text = _words_text(lay.lines, lit, accent, hl_color, accent_color, base_color)
+            tags = pop_tags if a == lay.start else ""
+            events.append(
+                f"Dialogue: 0,{_ass_time(a)},{_ass_time(b)},Caption,,0,0,0,,"
+                f"{{\\an2\\pos({x},{y})\\fs{lay.font_size}{tags}}}{text}"
+            )
         if gfx.callouts and lay.chunk in emphasis:
             bar = callout_box(lay, gfx)
             w, h = gfx.callout_width_px, gfx.callout_height_px
@@ -333,9 +373,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     if title is not None:
         center_x = round((title.box.left + title.box.right) / 2)
         text = r"\N".join(title.lines)
+        edge = "" if gfx.title_outline_px is None else f"\\bord{gfx.title_outline_px:g}"
+        edge += f"\\blur{gfx.title_blur:g}" if gfx.title_blur > 0 else ""
         events.append(
             f"Dialogue: 2,{_ass_time(0)},{_ass_time(title.end)},Caption,,0,0,0,,"
-            f"{{\\an8\\pos({center_x},{round(title.box.top)})\\fs{title.font_size}"
+            f"{{\\an8\\pos({center_x},{round(title.box.top)})\\fs{title.font_size}{edge}"
             f"\\fad({gfx.title_in_ms},{gfx.title_out_ms})}}{text}"
         )
     path.write_text(header + "\n".join(events) + "\n", encoding="utf-8")
@@ -358,6 +400,22 @@ def crop_commands(
             lines.append(f"{t_out:.4f} {name} x {box.x}, {name} y {box.y};")
             last = box
     return first, "\n".join(lines) + ("\n" if lines else "")
+
+
+MIN_OVERLAY_S = 0.07  # a b-roll squeezed shorter than about two frames is left out
+
+
+def broll_overlays(plan: EditPlan, segments: list[Segment], shift: list[float], style: Style
+                   ) -> list[media.Overlay]:
+    """The plan's b-roll at Reel time (inside the speech it lies on)."""
+    out = []
+    for shot in plan.broll:
+        a = to_output(segments, shot.start, overlaps=shift)
+        b = to_output(segments, shot.end, not_before=a, overlaps=shift)
+        if b - a >= MIN_OVERLAY_S:
+            out.append(media.Overlay(Path(shot.path), a, b, shot.clip_start, shot.photo,
+                                     style.broll.fade_s))
+    return out
 
 
 def zoom_expression(framing: Framing, segments: list[Segment]) -> str | None:
@@ -387,6 +445,47 @@ def zoom_expression(framing: Framing, segments: list[Segment]) -> str | None:
         return None
     zoom = "1+" + "+".join(terms) if terms else "1"
     return zoom if not drifts else f"({zoom})*(1+{'+'.join(drifts)})"
+
+
+# ffmpeg xfade transition for each kind of transition in the plan
+XFADE = {"crossfade": "fade", "dip": "fadeblack", "zoom": "zoomin", "whip": "smoothleft",
+         "blur": "hblur"}
+LEVEL_MIN_PIECE_S = 1.5  # shorter pieces give no reliable level
+LEVEL_DEADBAND_DB = 0.5  # smaller differences are left alone
+
+
+def match_levels(pieces: list[media.Piece], speech: list[bool], workdir: Path,
+                 style: Style) -> list[float]:
+    """Gain per piece (dB) that brings each speech piece to the speech pieces' median level,
+    at most `render.level_match_max_db`. Scenery, silent and short pieces get 0."""
+    levels: list[float | None] = []
+    for piece, spoken in zip(pieces, speech, strict=True):
+        length = sum(e - s for s, e in piece.segments) / piece.speed
+        if not spoken or not piece.has_audio or length < LEVEL_MIN_PIECE_S:
+            levels.append(None)
+            continue
+        stats = media.measure_cuts(media.piece_cuts([replace(piece, overlap=0.0)]), workdir,
+                                   style.render.fade_ms / 1000)
+        levels.append(None if media.is_silent(stats) else stats.integrated)
+    known = sorted(v for v in levels if v is not None)
+    if len(known) < 2:
+        return [0.0] * len(pieces)
+    median = known[len(known) // 2] if len(known) % 2 else (
+        known[len(known) // 2 - 1] + known[len(known) // 2]) / 2
+    cap = style.render.level_match_max_db
+    gains = []
+    for v in levels:
+        g = 0.0 if v is None else max(-cap, min(cap, median - v))
+        gains.append(round(g, 2) if abs(g) >= LEVEL_DEADBAND_DB else 0.0)
+    return gains
+
+
+def audio_style(plan: EditPlan, render: RenderStyle) -> RenderStyle:
+    """Speech is levelled to `loudness_lufs`; a Reel without speech (no captions) keeps its
+    background sound at `ambient_lufs`, so it stays soft under a song added in Instagram."""
+    if plan.captions or render.ambient_lufs is None:
+        return render
+    return render.model_copy(update={"loudness_lufs": render.ambient_lufs})
 
 
 def level_ok(level: media.LoudnessStats, render: RenderStyle) -> bool:
@@ -546,13 +645,15 @@ def render(
     )
     title_card = layout_title(title, style) if title else None
     write_ass(layouts, style, job_dir / CAPTIONS_FILE, title=title_card,
-              emphasis=set(plan.emphasis), accents=accents)
+              emphasis=set(plan.emphasis), accents=accents,
+              word_times=caption_word_times(plan.captions, layouts, segments, shift))
     fonts = job_dir / FONTS_DIR
     fonts.mkdir(parents=True, exist_ok=True)
     shutil.copy2(font_path(style), fonts / font_path(style).name)
     for old in job_dir.glob("crop*.cmd"):
         old.unlink()
     pieces = []
+    speech_pieces: list[bool] = []
     starts = piece_starts(segments, bounds)
     for n, (k, piece_segments) in enumerate(pieces_of(segments, bounds)):
         clip, clip_framing = clips[k], framings[k]
@@ -564,6 +665,10 @@ def render(
             (job_dir / commands_file).write_text(commands, encoding="utf-8")
         offset = bounds[k][0]
         assert clip.media is not None
+        speeds = {s.speed for s in piece_segments}
+        if len(speeds) > 1:  # the plan slows whole speechless clips only
+            raise StageError("A piece mixes slow motion and normal speed.",
+                             "Run: reelbox rerun <job> --from plan")
         pieces.append(media.Piece(
             path=Path(clip.path),
             has_audio=clip.media.has_audio,
@@ -574,8 +679,10 @@ def render(
             zoom_expr=zoom_expression(clip_framing, piece_segments),
             zoom_anchor_y=clip_framing.face_target_y if clip_framing.path else 0.5,
             overlap=shift[starts[n]],
-            transition="fadeblack" if kinds.get(starts[n]) == "dip" else "fade",
+            transition=XFADE[kinds.get(starts[n], "crossfade")],
+            speed=speeds.pop(),
         ))
+        speech_pieces.append(any(s.kind == "speech" for s in piece_segments))
     if preview:
         encode = style.render.preview
     else:
@@ -588,18 +695,37 @@ def render(
         used = sorted({k for k, _ in pieces_of(segments, bounds)})
         upscaled = [w for k in used if (w := upscale_warning(framings[k], fmt, style))]
         warnings += upscaled[:1]
+    if plan.captions and style.render.level_match_max_db > 0:
+        gains = match_levels(pieces, speech_pieces, job_dir, style)
+        pieces = [replace(p, gain_db=g) for p, g in zip(pieces, gains, strict=True)]
     target = job_dir / PREVIEW_FILE if preview else out_path
-    media.render_reel(
-        pieces=pieces,
-        target=target,
-        workdir=job_dir,
-        captions_file=CAPTIONS_FILE,
-        fonts_dir=FONTS_DIR,
-        encode=encode,
-        fps=fps,
-        render=style.render,
-        two_pass_loudness=not preview,
-    )
+    audio = audio_style(plan, style.render)
+    voice = style.voice if plan.captions else None  # scenery keeps its natural sound
+    def encode_with(encoder: str) -> None:
+        media.render_reel(
+            pieces=pieces,
+            target=target,
+            workdir=job_dir,
+            captions_file=CAPTIONS_FILE,
+            fonts_dir=FONTS_DIR,
+            encode=encode,
+            fps=fps,
+            render=audio,
+            two_pass_loudness=not preview,
+            voice=voice,
+            grade=style.grade,
+            overlays=broll_overlays(plan, segments, shift, style),
+            encoder=encoder,
+        )
+
+    encoder = media.video_encoder(style.render.encoder)
+    try:
+        encode_with(encoder)
+    except StageError as err:
+        if encoder == "libx264":
+            raise
+        warnings.append(f"The GPU encoder failed ({str(err)[:120]}), so the CPU encoded.")
+        encode_with("libx264")
     if not preview:
         cuts = media.piece_cuts(pieces)
 
@@ -608,13 +734,14 @@ def render(
                 cuts=cuts,
                 reel=target,
                 workdir=job_dir,
-                render=style.render,
+                render=audio,
                 true_peak_db=step.true_peak_db,
                 audio_bitrate=step.audio_bitrate,
+                voice=voice,
             )
 
         _, notes = settle_loudness(
-            lambda: media.measure_loudness(target, job_dir), reencode, style.render
+            lambda: media.measure_loudness(target, job_dir), reencode, audio
         )
         warnings += notes
     info = media.probe(target)

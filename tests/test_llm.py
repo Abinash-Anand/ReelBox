@@ -1,6 +1,7 @@
 import json
 import urllib.error
 from email.message import Message
+from pathlib import Path
 
 import pytest
 
@@ -92,3 +93,38 @@ def test_from_env_needs_the_key(monkeypatch: pytest.MonkeyPatch) -> None:
     assert LLMClient.from_env(STYLE) is None
     monkeypatch.setenv("REELBOX_TEST_KEY", "k")
     assert LLMClient.from_env(STYLE) is not None
+
+
+def test_attachments_go_as_image_and_video_parts() -> None:
+    from reelbox.llm import Attachment
+
+    transport = FakeTransport(reply('{"score": 7}'))
+    answer = client(transport).chat_json(
+        "sys", "rate it", "vis", [Attachment("image", b"jpg"), Attachment("video", b"mp4")]
+    )
+    assert answer == {"score": 7}
+    sent = transport.calls[0][1]
+    assert sent["model"] == "vis"
+    messages = sent["messages"]
+    assert isinstance(messages, list)
+    text, image, video = messages[1]["content"]
+    assert text == {"type": "text", "text": "rate it"}
+    assert image["image_url"]["url"] == "data:image/jpeg;base64,anBn"
+    assert video["video_url"]["url"] == "data:video/mp4;base64,bXA0"
+
+
+def test_answers_are_saved_and_reused_until_the_media_changes(tmp_path: Path) -> None:
+    from reelbox.llm import Attachment, ask_cached
+
+    transport = FakeTransport(reply('{"n": 1}'), reply('{"n": 2}'), reply('{"n": 3}'))
+    c = client(transport)
+    still = [Attachment("image", b"a")]
+    assert ask_cached(c, tmp_path, "shot0", "s", "u", "vis", still) == {"n": 1}
+    assert ask_cached(c, tmp_path, "shot0", "s", "u", "vis", still) == {"n": 1}
+    assert ask_cached(None, tmp_path, "shot0", "s", "u", "vis", still) == {"n": 1}
+    assert (tmp_path / "llm" / "shot0.json").is_file()
+    other = [Attachment("image", b"b")]
+    assert ask_cached(c, tmp_path, "shot0", "s", "u", "vis", other) == {"n": 2}
+    assert ask_cached(c, tmp_path, "shot0", "s", "u", "vis", other, refresh=True) == {"n": 3}
+    assert ask_cached(None, tmp_path, "other", "s", "u", "vis") is None
+    assert len(transport.calls) == 3

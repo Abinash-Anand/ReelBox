@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -98,6 +98,9 @@ class Job(BaseModel):
     output: Output | None = None
     mood: str | None = None  # preset from config/presets/; None = the plain style guide
     title: str | None = None  # title card text (--title); None = no title card
+    length_s: float | None = Field(default=None, gt=0)  # --length: replaces pacing.max_length_s
+    brief: str | None = None  # --brief: what to focus on and the vibe, given to the story model
+    broll_dir: str | None = None  # --broll: folder of clips and photos shown over the talk
     output_format: OutputFormat | None = None  # None (older jobs): the style's default
     # The clips, in order. source_path / media describe the first; source_hash covers all.
     sources: list[SourceClip] = Field(default_factory=list)
@@ -140,6 +143,7 @@ class Transcript(BaseModel):
     backend: str
     model: str
     words: list[Word]
+    fixes: list[str] = Field(default_factory=list)  # proofreading: "old -> new" per fixed word
 
     @model_validator(mode="after")
     def _words_in_order(self) -> Transcript:
@@ -155,8 +159,9 @@ class Transcript(BaseModel):
 
 class TranscriptionStyle(BaseModel):
     model: str
-    device: str
-    compute_type: str
+    device: str  # auto (CUDA when there is an NVIDIA GPU), cpu or cuda
+    compute_type: str  # on the CPU
+    gpu_compute_type: str = "float16"  # on CUDA (medium fits a 4 GB card)
     languages: list[str] = Field(min_length=1)
     beam_size: int = Field(ge=1)
     # A word that repeats the end of the word before it, touching it and at low confidence,
@@ -169,6 +174,10 @@ class TranscriptionStyle(BaseModel):
     trim_below_db: float = Field(default=0.0, ge=0)
     trim_floor_margin_db: float = Field(default=6.0, ge=0)
     trim_min_word_ms: int = Field(default=60, ge=0)
+    # Voice detection (Silero, bundled with faster-whisper) before Whisper: wind, traffic and
+    # room noise aren't speech, so Whisper can't invent words in them ("Thanks for watching!").
+    vad: bool = False
+    vad_min_silence_ms: int = Field(default=2000, ge=0)  # shorter gaps stay inside speech
 
 
 class PacingStyle(BaseModel):
@@ -200,6 +209,8 @@ class CaptionStyle(BaseModel):
     outline_px: int = Field(ge=0)
     shadow_px: int = Field(ge=0)
     line_spacing: float = Field(gt=0)  # line height as a multiple of font size
+    highlight: bool = False  # the word being spoken takes highlight_color (word by word)
+    highlight_color: str = "#FFD400"
 
 
 class SafeZone(BaseModel):
@@ -250,8 +261,18 @@ class RenderStyle(BaseModel):
     final: FinalEncode
     preview: EncodeStyle
     preview_max_fps: float = Field(gt=0)  # previews stay fast
+    # Video encoder: cpu (libx264), nvenc (NVIDIA GPU) or auto (NVENC when a test encode works).
+    # A failed NVENC render is redone with libx264.
+    encoder: Literal["auto", "cpu", "nvenc"] = "cpu"
+    nvenc_preset: str = "p5"  # p1 fastest ... p7 best
     audio_bitrate: str
     loudness_lufs: float
+    # Speech pieces (a moved hook, another clip) are matched to their median level before the
+    # Reel is levelled, by at most this many dB (0 = off); pieces under 1.5 s are left.
+    level_match_max_db: float = Field(default=0.0, ge=0, le=12)
+    # A Reel with no speech (scenery) keeps its background sound (wind, steps) this soft, under
+    # a song added in Instagram; None levels it like speech.
+    ambient_lufs: float | None = None
     true_peak_db: float  # the limit the finished file must meet (after AAC encoding)
     loudness_tolerance: float = Field(gt=0)  # integrated loudness may miss the target by this
     peak_retries: list[PeakRetry] = Field(default_factory=list)  # tried in order, audio only
@@ -285,6 +306,12 @@ class FramingStyle(BaseModel):
 class MotionStyle(BaseModel):
     """Camera moves on top of the framing: punch-ins at sentences, slow drifts."""
 
+    # Slow motion on scenery from speechless clips: their scene plays at this speed (1 = off)
+    # when the clip has at least this share of the frames it needs (snapped source fps x
+    # speed against the Reel's fps), so frames are never repeated.
+    scene_speed: float = Field(default=1.0, ge=0.25, le=1)
+    slow_min_frame_share: float = Field(default=0.95, gt=0, le=1)
+
     # Punch-in at a new sentence: zoom_scale_min, or zoom_scale_max on a key point (the hook,
     # a question, an exclamation, a number). 1.0 for both turns zooms off.
     zoom_scale_min: float = Field(ge=1)
@@ -308,10 +335,14 @@ class MotionStyle(BaseModel):
         return self
 
 
+# dip = through black; zoom = push into the next shot; whip = a fast slide; blur = a soft smear
+TransitionKind = Literal["crossfade", "dip", "zoom", "whip", "blur"]
+
+
 class TransitionStyle(BaseModel):
     """How pieces meet. Only where the Reel jumps: between clips, and after a moved hook."""
 
-    kind: Literal["cut", "crossfade", "dip"] = "cut"  # dip = through black
+    kind: Literal["cut"] | TransitionKind = "cut"
     duration_ms: int = Field(default=400, ge=0)  # shortened to fit short pieces; tiny = a cut
     at_clip_changes: bool = True
     after_hook: bool = False
@@ -328,6 +359,8 @@ class GraphicsStyle(BaseModel):
     title_in_ms: int = Field(default=300, ge=0)
     title_hold_ms: int = Field(default=2200, ge=0)
     title_out_ms: int = Field(default=400, ge=0)
+    title_outline_px: float | None = Field(default=None, ge=0)  # None: the captions' outline
+    title_blur: float = Field(default=0.0, ge=0)  # softens the outline into a halo (ASS \blur)
     callouts: bool = False  # a short bar above captions at key points
     callout_width_px: int = Field(default=90, gt=0)
     callout_height_px: int = Field(default=10, gt=0)
@@ -348,6 +381,14 @@ class LLMStyle(BaseModel):
     temperature: float = Field(ge=0, le=2)
     timeout_s: float = Field(gt=0)
     max_retries: int = Field(ge=0)
+    # Media for the models (GWDG first, SPEC): stills to the vision model, short low-res
+    # clips to the video model.
+    vision_model: str = "gemma-4-31b-it"
+    video_model: str = "glm-5.3-flash"
+    frame_height: int = Field(default=512, ge=64)  # stills sent at this height
+    clip_height: int = Field(default=360, ge=64)  # clips sent at this height...
+    clip_fps: float = Field(default=4.0, gt=0)  # ...and frame rate, without sound
+    clip_max_s: float = Field(default=6.0, gt=0)  # longest clip sent
 
 
 class WatchStyle(BaseModel):
@@ -373,6 +414,76 @@ class EvalStyle(BaseModel):
     contact_tile_width: int = Field(gt=0)  # tile size; height follows 9:16
     contact_columns: int = Field(gt=0)
     same_within: float = Field(ge=0)  # before/after: relative changes below this are "same"
+    # face_in_frame: the rendered Reel is checked for a whole face in each speech piece from
+    # a face-framed clip (at most face_checks_max pieces, frames face_check_px wide and half
+    # that); it passes when this share of pieces shows one (a turned head is missed at times).
+    face_share_min: float = Field(default=0.8, ge=0, le=1)
+    face_check_px: int = Field(default=1080, ge=180)
+    face_checks_max: int = Field(default=24, ge=1)
+
+
+class ProofreadStyle(BaseModel):
+    """GWDG fixes misheard words (names, terms) one word for one word; timing is kept."""
+
+    enabled: bool = False
+    word_list: str = ""  # file of names and terms spelled right, next to the style file
+    second_opinion: bool = True  # also send the audio to GWDG Whisper and show its text
+    transcription_model: str = "whisper-large-v3"
+    max_audio_s: float = Field(default=600, gt=0)  # longer audio: no second opinion
+    # A fix not on the word list needs the second opinion to have heard the new word, and to
+    # look this much like the word it replaces (difflib ratio): no rewrites.
+    min_similarity: float = Field(default=0.4, ge=0, le=1)
+
+
+class VoiceStyle(BaseModel):
+    """Voice cleanup before levelling, for Reels with speech (ffmpeg filters; 0 = off)."""
+
+    enabled: bool = False
+    highpass_hz: float = Field(default=80, ge=0)  # rumble, handling noise, wind thumps
+    denoise_db: float = Field(default=12, ge=0, le=97)  # afftdn noise reduction
+    denoise_floor_db: float = Field(default=-50, ge=-80, le=-20)  # afftdn starting noise floor
+    deess: float = Field(default=0.0, ge=0, le=1)  # deesser intensity
+    compress_ratio: float = Field(default=1.0, ge=1, le=20)  # 1 = off
+    compress_threshold_db: float = Field(default=-24, le=0)
+    presence_db: float = Field(default=0.0, ge=-12, le=12)  # lift around 3 kHz: clarity
+
+
+class GradeStyle(BaseModel):
+    """The colour grade, applied to the whole Reel before captions and graphics are drawn."""
+
+    enabled: bool = False
+    contrast: float = Field(default=1.0, ge=0.5, le=2.0)  # 1 = as shot
+    saturation: float = Field(default=1.0, ge=0.0, le=2.0)
+    brightness: float = Field(default=0.0, ge=-0.3, le=0.3)
+    gamma: float = Field(default=1.0, ge=0.5, le=2.0)  # above 1 lifts the shadows
+    temperature: float = Field(default=6500, ge=2000, le=12000)  # kelvin; lower = warmer
+    vignette: float = Field(default=0.0, ge=0.0, le=1.2)  # lens angle in radians; 0 = off
+    sharpen: float = Field(default=0.0, ge=0.0, le=1.5)  # unsharp luma amount; 0 = off
+
+
+class ShotStyle(BaseModel):
+    """How scenery is judged: GWDG rates and describes each clip; shake is measured here."""
+
+    enabled: bool = False
+    vision: bool = True  # ask GWDG's vision model for a look score and a description per clip
+    stills_per_clip: int = Field(default=6, ge=1, le=16)
+    sample_fps: float = Field(default=10, gt=0, le=30)  # shake: frames per second compared
+    analysis_px: int = Field(default=192, ge=64, le=640)  # shake: frames scaled to this square
+    # Window choice: cost = mean shake + center_weight * distance from the middle (share of
+    # the stretch), so steady stretches tie towards the middle.
+    center_weight: float = Field(default=0.05, ge=0)
+
+
+class BrollStyle(BaseModel):
+    """B-roll from `--broll <folder>`, shown over the talk where it matches what is said."""
+
+    enabled: bool = True
+    lead_s: float = Field(default=0.2, ge=0)  # starts this long after the sentence's first word
+    min_s: float = Field(default=1.2, gt=0)  # shorter room: no b-roll there
+    max_s: float = Field(default=3.0, gt=0)
+    per_min: float = Field(default=6.0, gt=0)  # at most this many per minute of Reel
+    stills: int = Field(default=3, ge=1, le=8)  # stills of a video sent to GWDG to describe it
+    fade_s: float = Field(default=0.15, ge=0)  # fades in and out over the talk
 
 
 class Style(BaseModel):
@@ -387,6 +498,11 @@ class Style(BaseModel):
     motion: MotionStyle
     transitions: TransitionStyle = Field(default_factory=TransitionStyle)
     graphics: GraphicsStyle = Field(default_factory=GraphicsStyle)
+    voice: VoiceStyle = Field(default_factory=VoiceStyle)
+    grade: GradeStyle = Field(default_factory=GradeStyle)
+    shots: ShotStyle = Field(default_factory=ShotStyle)
+    broll: BrollStyle = Field(default_factory=BrollStyle)
+    proofread: ProofreadStyle = Field(default_factory=ProofreadStyle)
     llm: LLMStyle
     watch: WatchStyle
     eval: EvalStyle
@@ -400,6 +516,7 @@ class Segment(BaseModel):
     start: float = Field(ge=0)
     end: float = Field(ge=0)
     kind: Literal["speech", "scene"] = "speech"  # scenes are speechless picture, cut at ends only
+    speed: float = Field(default=1.0, gt=0, le=1)  # below 1: slow motion (scenes only)
 
     @model_validator(mode="after")
     def _positive(self) -> Segment:
@@ -409,7 +526,13 @@ class Segment(BaseModel):
 
     @property
     def duration(self) -> float:
+        """Source seconds."""
         return self.end - self.start
+
+    @property
+    def played(self) -> float:
+        """Seconds it takes in the Reel (longer when slowed)."""
+        return (self.end - self.start) / self.speed
 
 
 class CaptionChunk(BaseModel):
@@ -419,15 +542,55 @@ class CaptionChunk(BaseModel):
     end: float = Field(ge=0)
     lines: list[str] = Field(min_length=1)
     word_indices: list[int] = Field(min_length=1)  # into Transcript.words
+    word_starts: list[float] = Field(default_factory=list)  # source seconds, one per shown word
 
 
 class Transition(BaseModel):
-    """A crossfade or dip between segments[after] and segments[after + 1]. The two overlap by
-    `duration_s`, so the Reel is that much shorter (render may shorten it to fit)."""
+    """A crossfade, dip, zoom, whip or blur between segments[after] and segments[after + 1].
+    The two overlap by `duration_s`, so the Reel is that much shorter (render may shorten it)."""
 
     after: int = Field(ge=0)
-    kind: Literal["crossfade", "dip"]
+    kind: TransitionKind
     duration_s: float = Field(gt=0)
+
+
+class ShotSample(BaseModel):
+    """Camera shake around joined source time t: frame-to-frame change of the global shift,
+    in pixels of a `shots.analysis_px` frame."""
+
+    t: float
+    shake: float = Field(ge=0)
+
+
+class ClipShots(BaseModel):
+    clip: int = Field(ge=0)
+    description: str = ""
+    look: float | None = Field(default=None, ge=0, le=10)  # GWDG's rating; None = not asked
+    samples: list[ShotSample] = Field(default_factory=list)  # clips without speech only
+
+
+class Shots(BaseModel):
+    """Stored as jobs/<id>/shots.json by the plan stage: what each clip looks like."""
+
+    clips: list[ClipShots] = Field(default_factory=list)
+
+
+class BrollShot(BaseModel):
+    """A b-roll file shown over the talk from `start` to `end` (joined source time, inside one
+    speech segment); the voice and captions carry on underneath."""
+
+    path: str
+    start: float = Field(ge=0)
+    end: float = Field(ge=0)
+    clip_start: float = Field(default=0.0, ge=0)  # seconds into the file (photos: 0)
+    photo: bool = False
+    description: str = ""
+
+    @model_validator(mode="after")
+    def _positive(self) -> BrollShot:
+        if self.end <= self.start:
+            raise ValueError(f"b-roll ends ({self.end}) at or before it starts ({self.start})")
+        return self
 
 
 class Accent(BaseModel):
@@ -449,10 +612,11 @@ class EditPlan(BaseModel):
     transitions: list[Transition] = Field(default_factory=list)
     emphasis: list[int] = Field(default_factory=list)  # key-point caption chunks, by index
     accents: list[Accent] = Field(default_factory=list)
+    broll: list[BrollShot] = Field(default_factory=list)
 
     @property
     def duration(self) -> float:
-        return sum(s.duration for s in self.segments)
+        return sum(s.played for s in self.segments)
 
 
 class StoryPick(BaseModel):
@@ -461,6 +625,15 @@ class StoryPick(BaseModel):
     hook: list[int] = Field(min_length=1)
     keep: list[int] = Field(default_factory=list)
     reason: str = ""
+
+
+class CachedAnswer(BaseModel):
+    """Any model answer kept in the job folder (llm/<name>.json): reused while the model,
+    prompt and attached media are unchanged; --refresh-llm asks again."""
+
+    prompt_sha256: str = Field(min_length=64, max_length=64)
+    model: str
+    answer: dict[str, Any]
 
 
 class CachedPick(BaseModel):

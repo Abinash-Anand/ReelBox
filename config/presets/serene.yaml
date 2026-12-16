@@ -1,5 +1,5 @@
 # Mood "serene": scenery and walks. Unhurried, long scene holds, a slow drift instead of
-# punch-ins, soft crossfades, a small clean title. Only what's listed here overrides ../style.yaml.
+# punch-ins, soft crossfades, a large title with a soft halo. Only what's listed here overrides ../style.yaml.
 pacing:
   max_pause_ms: 650
   sentence_pause_ms: 950
@@ -21,6 +21,7 @@ motion:
   drift_scale_min: 1.02
   drift_scale_max: 1.05
   drift_speed: 0.006
+  scene_speed: 0.5          # high-frame-rate scenery plays at half speed: real slow motion
 
 transitions:
   kind: crossfade
@@ -29,8 +30,19 @@ transitions:
   after_hook: true
 
 graphics:
-  title_font_size: 54
-  title_min_font_size: 36
+  title_font_size: 84       # big enough to read on a phone (54 was lost in the clouds)
+  title_min_font_size: 36   # long titles shrink to fit; short ones stay big
+  title_max_chars: 18
+  title_outline_px: 5
+  title_blur: 4             # a soft halo instead of a hard edge: reads on bright sky
   title_in_ms: 600
   title_hold_ms: 2600
   title_out_ms: 800
+
+grade:                # warm, a touch of depth, a soft vignette: evening light
+  enabled: true
+  contrast: 1.06
+  saturation: 1.08
+  gamma: 1.03
+  temperature: 5800
+  vignette: 0.45

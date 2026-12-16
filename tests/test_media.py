@@ -62,3 +62,58 @@ def test_momentary_loudness_and_frame_grab(clips: dict[str, Path]) -> None:
     assert len(full) == len(timeline) and full[40][2] == pytest.approx(full[40][1], abs=1.0)
     frame = media.grab_frame(clips["ok"], 2.0, 64, 36)
     assert frame.shape == (36, 64, 3)
+
+
+def test_proxy_still_and_clip_for_the_models(clips: dict[str, Path]) -> None:
+    still = media.proxy_still(clips["ok"], 1.0, 128)
+    assert still[:2] == b"\xff\xd8"  # JPEG
+    clip = media.proxy_clip(clips["ok"], 0.5, 2.0, 120, 4)
+    assert b"ftyp" in clip[:64]
+
+
+def test_voice_filter_builds_only_the_steps_turned_on() -> None:
+    from reelbox.contracts import VoiceStyle
+
+    assert media.voice_filter(None) == ""
+    assert media.voice_filter(VoiceStyle(enabled=False)) == ""
+    full = media.voice_filter(VoiceStyle(enabled=True, deess=0.3, compress_ratio=2.5,
+                                         presence_db=2))
+    assert full.split(",")[0].startswith("highpass=f=80")
+    for step in ("afftdn=nr=12", "deesser=i=0.3", "acompressor=", "equalizer=f=3000"):
+        assert step in full
+    bare = media.voice_filter(VoiceStyle(enabled=True, highpass_hz=0, denoise_db=0))
+    assert bare == ""
+
+
+def test_grade_filter_builds_only_the_steps_turned_on() -> None:
+    from reelbox.contracts import GradeStyle
+
+    assert media.grade_filter(None) == ""
+    assert media.grade_filter(GradeStyle(enabled=True)) == ""  # all neutral
+    assert media.grade_filter(GradeStyle(enabled=False, contrast=1.2)) == ""
+    warm = media.grade_filter(GradeStyle(enabled=True, temperature=5600, vignette=0.5))
+    assert warm == "colortemperature=temperature=5600:pl=1,vignette=angle=0.5"
+    punchy = media.grade_filter(GradeStyle(enabled=True, contrast=1.1, sharpen=0.6))
+    assert punchy.startswith("eq=contrast=1.1:") and punchy.endswith("unsharp=5:5:0.6:5:5:0")
+
+
+def test_voice_cleanup_runs_inside_the_loudness_pass(speech_clip: Path, tmp_path: Path) -> None:
+    from reelbox.contracts import VoiceStyle
+
+    cuts = [media.Cut(path=speech_clip, start=0.0, end=3.0)]
+    voice = VoiceStyle(enabled=True, deess=0.3, compress_ratio=2.5, presence_db=2)
+    stats = media.measure_cuts(cuts, tmp_path, 0.012, voice=voice)
+    assert -40 < stats.integrated < 0
+
+
+def test_encoder_choice_and_nvenc_arguments() -> None:
+    from reelbox.config import load_style
+
+    style = load_style()
+    assert media.video_encoder("cpu") == "libx264"
+    assert media.video_encoder("nvenc") == "h264_nvenc"
+    assert media.video_encoder("auto") == ("h264_nvenc" if media.nvenc_works() else "libx264")
+    nvenc = media._video_codec_args("h264_nvenc", style.render.preview, style.render)
+    assert nvenc[:2] == ["-c:v", "h264_nvenc"] and "-cq" in nvenc and "-crf" not in nvenc
+    x264 = media._video_codec_args("libx264", style.render.preview, style.render)
+    assert x264[:2] == ["-c:v", "libx264"] and "-crf" in x264

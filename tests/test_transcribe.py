@@ -135,6 +135,26 @@ def test_real_whisper_gives_word_times(tmp_path: Path, lang: str, text: str) -> 
     assert t.words[-1].end <= t.duration_s + 0.5
 
 
+def test_backend_passes_voice_detection_to_whisper() -> None:
+    """Real wind made Whisper invent words ("Thanks for watching!"); voice detection stops it."""
+    seen: dict[str, object] = {}
+
+    class FakeModel:
+        def transcribe(self, samples: object, **kwargs: object) -> tuple[list[object], object]:
+            seen.update(kwargs)
+            info = type("Info", (), {"language": "en", "language_probability": 0.9})()
+            return [], info
+
+    style = load_style().transcription
+    assert style.vad
+    backend = FasterWhisperBackend(style)
+    backend._model = FakeModel()
+    out = backend.transcribe(np.zeros(16000, dtype=np.float32), 16000)
+    assert out.words == []
+    assert seen["vad_filter"] is True
+    assert seen["vad_parameters"] == {"min_silence_duration_ms": style.vad_min_silence_ms}
+
+
 def test_word_edges_are_trimmed_to_the_sound_never_grown() -> None:
     from reelbox.config import load_style
     from reelbox.contracts import Word
@@ -154,3 +174,32 @@ def test_word_edges_are_trimmed_to_the_sound_never_grown() -> None:
     assert (out[1].start, out[1].end) == (2.2, 2.3)  # never below trim_min_word_ms
     off = style.model_copy(update={"trim_below_db": 0})
     assert tighten_words(words, samples, rate, off) == words
+
+
+def test_whisper_falls_back_to_the_cpu_when_cuda_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+    import types
+
+    from reelbox.stages import transcribe as tr
+
+    devices: list[str] = []
+
+    class FakeModel:
+        def __init__(self, name: str, device: str, compute_type: str) -> None:
+            devices.append(f"{device}/{compute_type}")
+            self.device = device
+
+        def transcribe(self, samples: object, **kwargs: object) -> tuple[list[object], object]:
+            if self.device == "cuda":
+                raise RuntimeError("Library cudnn_ops64_9.dll is not found")
+            return [], types.SimpleNamespace(language="en", language_probability=0.99)
+
+    monkeypatch.setitem(sys.modules, "faster_whisper",
+                        types.SimpleNamespace(WhisperModel=FakeModel))
+    style = load_style().transcription.model_copy(update={"device": "cuda"})
+    backend = tr.FasterWhisperBackend(style)
+    out = backend.transcribe(np.zeros(16000, dtype=np.float32), 16000)
+    assert out.words == [] and backend.device == "cpu"
+    assert devices == [f"cuda/{style.gpu_compute_type}", f"cpu/{style.compute_type}"]
+    assert backend.fell_back is not None and "cudnn" in backend.fell_back
+    assert tr.resolve_device("cpu") == "cpu"

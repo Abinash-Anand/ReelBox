@@ -106,3 +106,18 @@ def red_then_blue(tmp_path_factory: pytest.TempPathFactory) -> Path:
         check=True,
     )
     return path
+
+
+@pytest.fixture(scope="session")
+def fast_clip(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """4 s at 60 fps (a moving test pattern, new every frame), with a tone: slow motion."""
+    path = tmp_path_factory.mktemp("fast") / "fast.mp4"
+    subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-y",
+         "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=60:duration=4",
+         "-f", "lavfi", "-i", "sine=frequency=330:duration=4",
+         "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+         "-c:a", "aac", "-shortest", str(path)],
+        check=True,
+    )
+    return path

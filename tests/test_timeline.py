@@ -99,3 +99,14 @@ def test_transition_only_at_a_jump_and_never_longer_than_half_a_piece() -> None:
     assert overlaps(segs, long, bounds, fps=30)[2] == pytest.approx(0.3)  # half of 0.6 s
     tiny = [Transition(after=1, kind="crossfade", duration_s=0.04)]  # under two frames
     assert overlaps(segs, tiny, bounds, fps=30) == [0.0, 0.0, 0.0]
+
+
+def test_slow_motion_stretches_output_time() -> None:
+    segs = [Segment(start=0.0, end=2.0), Segment(start=5.0, end=7.0, kind="scene", speed=0.5),
+            Segment(start=9.0, end=10.0)]
+    assert segs[1].played == pytest.approx(4.0)
+    assert output_duration(segs) == pytest.approx(7.0)
+    assert to_output(segs, 6.0) == pytest.approx(4.0)  # 1 s into the slowed scene = 2 s
+    assert to_output(segs, 9.5) == pytest.approx(6.5)
+    assert to_source(segs, 4.0) == pytest.approx(6.0)
+    assert to_source(segs, 6.5) == pytest.approx(9.5)

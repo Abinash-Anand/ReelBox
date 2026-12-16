@@ -23,14 +23,14 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 - M6e Themes: moods `serene`, `crisp`, `calm`, `playful` drive pacing, motion, transitions and subtle graphics (`docs/features/themes.md`).
 
 ## Out of scope (ask before adding)
-- GUI or web UI, cloud hosting, uploading to Instagram, multi-camera sync, b-roll overlays, music, sound effects, colour grading.
+- GUI or web UI, cloud hosting, uploading to Instagram, multi-camera sync, music, sound effects. (Colour grading and b-roll moved in with the polishing phases in `docs/TASKLIST.md`.)
 
 ## Acceptance criteria
 1. `reelbox run clip.mp4` writes a 9:16 H.264/AAC file to `out/` (1080×1920 by default; see 15), and the job ends `done`.
 2. Running the same file again reports the existing job and renders nothing; `--new-version` makes `_v2`.
 3. `transcript.json` gives every word a start and end time; the EN and DE fixture clips are transcribed in their own language.
 4. Every cut falls in a gap between words, never inside one. Pauses longer than `pacing.max_pause_ms` are shortened to it; shorter pauses stay.
-5. Output loudness is −14 LUFS ±1 integrated, true peak ≤ −1 dBTP.
+5. Output loudness is −14 LUFS ±1 integrated (a Reel with no speech: `render.ambient_lufs` ±1), true peak ≤ −1 dBTP.
 6. Each caption is at most 2 lines of at most `captions.max_chars` characters, stays on screen at least 0.7 s, and its box lies inside the safe zone from the style guide.
 7. On the face fixture, the face centre stays inside the crop and outside the bottom/right UI zones in ≥ 95% of sampled frames.
 8. The first seconds of the output are the hook span named in `edit_plan.json`; if the LLM call fails, the fallback plan is used and the job ends `done` with a warning.
@@ -47,6 +47,12 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 19. With no usable face (none, or smaller than `framing.min_face_px`) the frame holds steady or drifts slowly; it never jumps between faces.
 20. Each mood's motion stays in its bounds (serene drift 1.02–1.05×, crisp emphasis zooms 1.08–1.14×), transitions shorten the Reel by their overlap with captions still in sync, and every graphic stays inside the safe zone.
 21. Moods `serene`, `crisp`, `calm`, `playful` (`--mood`); `--title "..."` adds a title card (the job keeps it; `rerun --title ""` removes it). Only one caption is on screen at a time, and no caption stays up across a jump (another clip, a scene, the hook's end). Playful accents: at most `graphics.accents_per_min` in any minute, spaced evenly.
+22. `--length <s>` (5–180) on run/rerun/watch sets the Reel's length limit as seen (transition overlaps counted); `--brief "..."` goes to the story model with the transcript. A job keeps both; `rerun --length 0` / `--brief ""` clear them.
+23. A mood's `grade:` colours the picture but never the captions or graphics; transitions `zoom`, `whip` and `blur` keep audio and captions in sync like crossfades; with speech, pieces of one Reel are brought within `render.level_match_max_db` of their median level.
+24. With `shots.enabled`, a speechless clip keeps its steadiest stretch (measured camera shake), GWDG's per-clip look score decides which scenes shorten or drop first, and its clip descriptions reach the story model; with no API key or a GWDG error the Reel is still made (equal weights, one warning). `reelbox eval` checks `face_in_frame` on Reels framed on a face.
+25. With `motion.scene_speed` below 1 (serene 0.5), a speechless clip with the frames for it (60 fps in a 30 fps Reel) plays in slow motion with no repeated frames, its sound slowed with it; captions, cuts and length limits count the slowed length. Scenes in a Reel without speech are never shortened below `scene_min_s`; the weakest is left out instead.
+26. `--broll <folder>` (run/rerun, kept by the job) shows the folder's clips and photos over the talk where GWDG matches them to a sentence: inside one speech piece, from the word they illustrate, `broll.min_s`–`broll.max_s` long, never over the Reel's first sentence; the voice and captions carry on. No match, no key or a GWDG error: the Reel is made without b-roll.
+27. `render.encoder: auto` uses NVIDIA NVENC when a test encode works and `transcription.device: auto` uses CUDA when there is a GPU; either failing falls back to the CPU with a warning, and the Reel is still made.
 
 ## Decisions
 | Decision | Why | Date |
@@ -54,7 +60,7 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 | Python 3.12+ CLI with ffmpeg, on the laptop | Private, no hosting; ffmpeg does all cutting and rendering | 2026-12-15 |
 | Pipeline of stages, each writing JSON validated by pydantic | Re-run or fix one stage without rebuilding the rest | 2026-12-15 |
 | LLM steps use GWDG Academic Cloud / SAIA (OpenAI-compatible API) | User's academic access instead of a paid API or a heavy local model | 2026-12-15 |
-| Only transcript text goes to the LLM, never video | Fewer tokens, privacy, lower rate-limit use | 2026-12-15 |
+| ~~Only transcript text goes to the LLM, never video~~ Replaced: GWDG first. Video, frames, audio and text may go to GWDG; the laptop does only what GWDG can't (cutting and rendering, per-frame face tracking, anything GWDG has no model for) | User decision: GWDG is an EU university service under GDPR and they trust it; its vision, video and audio models make ReelBox stronger than small local models on a 4 GB GPU | 2026-12-15 |
 | Style guide and moods in YAML | Changing the look never touches code | 2026-12-15 |
 | Transcription: local faster-whisper, audio passed as 16 kHz numpy samples | Word timestamps and EN/DE detection verified on test speech; GWDG Whisper can be added later as a second backend | 2026-12-15 |
 | Default max Reel length 60 s (`crisp` 45 s), in `config/style.yaml` | User accepted defaults; change any time | 2026-12-15 |
@@ -73,6 +79,9 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 | A subfolder dropped into a watch folder = one multi-clip Reel (D4) | Groups clips without any extra file; single files work as before | 2026-12-15 |
 | Until the user's Stuttgart clips arrive (D5), multi-clip is tuned on the hackathon talk split into parts plus generated speechless scenery clips | Real speech and framing from the user's own footage; scenery behaviour checked on stand-ins | 2026-12-15 |
 | Tuned settings after Phase 6 (tune: hackathon 0–30 s, held-out: 30–60 s, crisp; regression: full talk playful, multi-clip serene/calm): `transcription.model: medium`, `trim_floor_margin_db: 6`, `trim_below_db: 25`, `framing.min_face_share: 0.06`; plan borrows words for captions under 0.7 s | Medium fixes mis-heard words ("sleep awkward" -> "sleep walker", "open to study" -> "open to suggestions") at the same speed here; trimming silent word edges gives the cutter back the pauses medium folds into words; a 4%-high stage face is zoomed 1.3× and followed. All four real Reels pass every hard check (MEMO tuning log) | 2026-12-15 |
+| Voice detection before Whisper (`transcription.vad`); a Reel with no speech keeps its sound at `render.ambient_lufs` (-30) instead of -14 | On the user's Stuttgart walk Whisper turned wind into words ("Thanks for watching!"); levelled to -14 LUFS the wind would drown an Instagram song | 2026-12-15 |
+| Word timing stays with local Whisper; GWDG `whisper-large-v3` is a text second opinion; stills go to `gemma-4-31b-it`, short clips to `glm-5.3-flash` | GWDG transcription has no word times (cuts must fall between words); vision tried on Stuttgart shots: gemma 2 s, deepseek 5 s, qwen3.6 4.5 s for a still; glm-5.3-flash 3.8 s, qwen3.8-27b 7.3 s for a 3 s clip, all with sensible descriptions | 2026-12-15 |
+| Music is parked: the finished Reel is production-ready apart from the song, which the user adds in Instagram | Instagram's own music is licensed and the user picks it per post, so the only step left after ReelBox is choosing a song | 2026-12-15 |
 
 ## Open questions
 - A 10–15 s clip of the user talking, for the M4 face-framing test.

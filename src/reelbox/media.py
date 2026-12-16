@@ -16,7 +16,14 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from reelbox.contracts import EncodeStyle, MediaInfo, RenderStyle, StageError
+from reelbox.contracts import (
+    EncodeStyle,
+    GradeStyle,
+    MediaInfo,
+    RenderStyle,
+    StageError,
+    VoiceStyle,
+)
 
 FFPROBE_TIMEOUT_S = 60
 
@@ -241,6 +248,8 @@ class Cut:
     start: float
     end: float
     overlap: float = 0.0  # seconds this cut crossfades with the one before it
+    gain_db: float = 0.0  # level matching between pieces, before the Reel is levelled
+    speed: float = 1.0  # below 1: slowed with the picture (atempo keeps the pitch)
 
 
 def _audio_inputs(cuts: list[Cut], first_index: int) -> tuple[list[str], list[int | None]]:
@@ -257,8 +266,58 @@ def _audio_inputs(cuts: list[Cut], first_index: int) -> tuple[list[str], list[in
     return args, index
 
 
-def _audio_chain(cuts: list[Cut], index: list[int | None], fade_s: float) -> str:
-    """Cut, fade and join the audio pieces (48 kHz stereo): label [ac]."""
+def voice_filter(voice: VoiceStyle | None) -> str:
+    """The voice cleanup chain ("" when off): rumble out, noise down, sibilance tamed,
+    dynamics evened, presence lifted. Runs on the joined audio, before levelling."""
+    if voice is None or not voice.enabled:
+        return ""
+    steps = []
+    if voice.highpass_hz > 0:
+        steps.append(f"highpass=f={voice.highpass_hz:g}:poles=2")
+    if voice.denoise_db > 0:
+        steps.append(f"afftdn=nr={voice.denoise_db:g}:nf={voice.denoise_floor_db:g}:tn=1")
+    if voice.deess > 0:
+        steps.append(f"deesser=i={voice.deess:g}")
+    if voice.compress_ratio > 1:
+        threshold = 10 ** (voice.compress_threshold_db / 20)
+        steps.append(f"acompressor=threshold={threshold:.5f}:ratio={voice.compress_ratio:g}"
+                     ":attack=10:release=150")
+    if voice.presence_db != 0:
+        steps.append(f"equalizer=f=3000:t=o:w=1.2:g={voice.presence_db:g}")
+    return ",".join(steps)
+
+
+NEUTRAL_KELVIN = 6500  # colortemperature leaves the picture as shot here
+
+
+def grade_filter(grade: GradeStyle | None) -> str:
+    """The colour grade chain ("" when off): tone and colour, warmth, sharpness, vignette."""
+    if grade is None or not grade.enabled:
+        return ""
+    steps = []
+    if (grade.contrast, grade.saturation, grade.brightness, grade.gamma) != (1, 1, 0, 1):
+        steps.append(f"eq=contrast={grade.contrast:g}:brightness={grade.brightness:g}"
+                     f":saturation={grade.saturation:g}:gamma={grade.gamma:g}")
+    if grade.temperature != NEUTRAL_KELVIN:
+        steps.append(f"colortemperature=temperature={grade.temperature:g}:pl=1")
+    if grade.sharpen > 0:
+        steps.append(f"unsharp=5:5:{grade.sharpen:g}:5:5:0")
+    if grade.vignette > 0:
+        steps.append(f"vignette=angle={grade.vignette:g}")
+    return ",".join(steps)
+
+
+def _audio_chain(cuts: list[Cut], index: list[int | None], fade_s: float,
+                 voice: VoiceStyle | None = None) -> str:
+    """Cut, fade, join and (with `voice`) clean the audio pieces (48 kHz stereo): label [ac]."""
+    clean = voice_filter(voice)
+    return _join_audio(cuts, index, fade_s, "[acr]" if clean else "[ac]") + (
+        f";\n[acr]{clean}[ac]" if clean else ""
+    )
+
+
+def _join_audio(cuts: list[Cut], index: list[int | None], fade_s: float, end: str) -> str:
+    """Cut, fade and join the audio pieces (48 kHz stereo): label `end`."""
     parts: list[str] = []
     uses: dict[int, int] = {}
     for i in index:
@@ -269,7 +328,7 @@ def _audio_chain(cuts: list[Cut], index: list[int | None], fade_s: float) -> str
         outs = "".join(f"[in{i}_{j}]" for j in range(n))
         parts.append(f"[{i}:a]asplit={n}{outs}" if n > 1 else f"[{i}:a]anull{outs}")
     for j, (cut, i) in enumerate(zip(cuts, index, strict=True)):
-        length = cut.end - cut.start
+        length = (cut.end - cut.start) / cut.speed  # as played
         fade = min(fade_s, length / 4)
         # afade reads d=0 as "unset" and fades over 44100 samples instead: leave it out.
         fades = (
@@ -282,10 +341,12 @@ def _audio_chain(cuts: list[Cut], index: list[int | None], fade_s: float) -> str
         else:
             n = taken.get(i, 0)
             taken[i] = n + 1
-            src = f"[in{i}_{n}]atrim=start={cut.start:.6f}:end={cut.end:.6f}"
+            src = f"[in{i}_{n}]atrim=start={cut.start:.6f}:end={cut.end:.6f}" + (
+                f",asetpts=PTS-STARTPTS,atempo={cut.speed:.4f}" if cut.speed < 1 else "")
+        gain = f",volume={cut.gain_db:.2f}dB" if abs(cut.gain_db) >= 0.01 else ""
         parts.append(
             f"{src},asetpts=PTS-STARTPTS,aresample=48000,"
-            f"aformat=sample_fmts=fltp:channel_layouts=stereo{fades}[a{j}]"
+            f"aformat=sample_fmts=fltp:channel_layouts=stereo{gain}{fades}[a{j}]"
         )
     runs: list[list[int]] = []  # cuts joined end to end; runs meet in crossfades
     for j, cut in enumerate(cuts):
@@ -294,13 +355,13 @@ def _audio_chain(cuts: list[Cut], index: list[int | None], fade_s: float) -> str
         else:
             runs[-1].append(j)
     for r, run in enumerate(runs):
-        label = "[ac]" if len(runs) == 1 else f"[r{r}]"
+        label = end if len(runs) == 1 else f"[r{r}]"
         ins = "".join(f"[a{j}]" for j in run)
         parts.append(f"{ins}concat=n={len(run)}:v=0:a=1{label}" if len(run) > 1
                      else f"{ins}anull{label}")
     last = "[r0]"
     for r in range(1, len(runs)):
-        out = "[ac]" if r == len(runs) - 1 else f"[x{r}]"
+        out = end if r == len(runs) - 1 else f"[x{r}]"
         d = cuts[runs[r][0]].overlap
         parts.append(f"{last}[r{r}]acrossfade=d={d:.6f}:c1=tri:c2=tri{out}")
         last = out
@@ -323,11 +384,12 @@ def measure_loudness(
 def measure_cuts(
     cuts: list[Cut], workdir: Path, fade_s: float,
     target_i: float = -14.0, target_tp: float = -1.0, target_lra: float = 11.0,
+    voice: VoiceStyle | None = None,
 ) -> LoudnessStats:
     """Loudness of the cut and joined audio. Pass the render's `fade_s` so the measured
     audio is exactly the audio that gets levelled."""
     args, index = _audio_inputs(cuts, 0)
-    graph = (_audio_chain(cuts, index, fade_s) + ";\n[ac]"
+    graph = (_audio_chain(cuts, index, fade_s, voice) + ";\n[ac]"
              + _loudnorm_args(target_i, target_tp, target_lra) + "[out]")
     return _measure(args, graph, workdir)
 
@@ -345,6 +407,7 @@ def _measure(inputs: list[str], graph: str, workdir: Path) -> LoudnessStats:
 
 def _loudnorm(
     cuts: list[Cut], workdir: Path, render: RenderStyle, true_peak_db: float, two_pass: bool,
+    voice: VoiceStyle | None = None,
 ) -> str:
     """The loudnorm filter for the cut audio; two passes measure first, for an exact level."""
     norm = f"loudnorm=I={render.loudness_lufs}:TP={true_peak_db}:LRA={render.loudness_range}"
@@ -353,7 +416,7 @@ def _loudnorm(
     if two_pass:
         stats = measure_cuts(
             cuts, workdir, render.fade_ms / 1000,
-            render.loudness_lufs, true_peak_db, render.loudness_range,
+            render.loudness_lufs, true_peak_db, render.loudness_range, voice,
         )
         if is_silent(stats):
             return "anull"  # levelling silence gives NaN samples
@@ -373,12 +436,13 @@ def replace_audio(
     render: RenderStyle,
     true_peak_db: float,
     audio_bitrate: str,
+    voice: VoiceStyle | None = None,
 ) -> Path:
     """Re-level and re-encode only the Reel's audio (from the clips), copying its video."""
-    norm = _loudnorm(cuts, workdir, render, true_peak_db, two_pass=True)
+    norm = _loudnorm(cuts, workdir, render, true_peak_db, two_pass=True, voice=voice)
     args, index = _audio_inputs(cuts, 0)
     reel_input = len(args) // 4  # each audio input is: -t <s> -i <path>
-    graph = (_audio_chain(cuts, index, render.fade_ms / 1000)
+    graph = (_audio_chain(cuts, index, render.fade_ms / 1000, voice)
              + f";\n[ac]{norm},aresample=48000[aout]")
     script = workdir / "audio.filter"
     script.write_text(graph, encoding="utf-8")
@@ -419,11 +483,59 @@ class Piece:
     zoom_anchor_y: float = 0.5
     overlap: float = 0.0  # seconds this piece overlaps the one before it (a transition)
     transition: str = "fade"  # ffmpeg xfade name for that overlap: fade, or fadeblack (a dip)
+    gain_db: float = 0.0  # level matching: this piece's audio is raised or lowered by this
+    speed: float = 1.0  # below 1: slow motion (frames taken at rate / speed, played at rate)
+
+
+@dataclass(frozen=True)
+class Overlay:
+    """A b-roll file shown over the Reel from `start` to `end` (output seconds)."""
+
+    path: Path
+    start: float
+    end: float
+    clip_start: float = 0.0  # seconds into the file
+    photo: bool = False
+    fade_s: float = 0.0
+
+
+def _overlay_inputs(overlays: list[Overlay]) -> list[str]:
+    args: list[str] = []
+    for o in overlays:
+        length = f"{o.end - o.start + 0.5:.3f}"
+        if o.photo:
+            args += ["-loop", "1", "-t", length, "-i", str(o.path.resolve())]
+        else:
+            args += ["-ss", f"{o.clip_start:.3f}", "-t", length, "-i", str(o.path.resolve())]
+    return args
+
+
+def _overlay_chain(overlays: list[Overlay], first_index: int, rate: str, encode: EncodeStyle,
+                   base: str) -> tuple[str, str]:
+    """Filters laying the overlays over `base`, filled to the Reel's size: (graph, label)."""
+    parts = []
+    last = base
+    w, h = encode.width, encode.height
+    for n, o in enumerate(overlays):
+        length = o.end - o.start
+        fade = min(o.fade_s, length / 3)
+        fades = (f",fade=t=in:st=0:d={fade:.3f}:alpha=1"
+                 f",fade=t=out:st={length - fade:.3f}:d={fade:.3f}:alpha=1" if fade > 0 else "")
+        parts.append(
+            f"[{first_index + n}:v]fps={rate},scale={w}:{h}:force_original_aspect_ratio=increase"
+            f":flags={encode.scale_flags},crop={w}:{h},setsar=1,format=yuva420p,"
+            f"trim=duration={length:.6f}{fades},setpts=PTS-STARTPTS+{o.start:.6f}/TB[o{n}]")
+        out = f"[ov{n}]"
+        parts.append(f"{last}[o{n}]overlay=eof_action=pass"
+                     f":enable='between(t,{o.start:.6f},{o.end:.6f})'{out}")
+        last = out
+    return "".join(f"{p};\n" for p in parts), last
 
 
 def piece_cuts(pieces: list[Piece]) -> list[Cut]:
     """The audio of the pieces, in output order."""
-    return [Cut(p.path if p.has_audio else None, s, e, p.overlap if j == 0 else 0.0)
+    return [Cut(p.path if p.has_audio else None, s, e, p.overlap if j == 0 else 0.0, p.gain_db,
+                p.speed)
             for p in pieces for j, (s, e) in enumerate(p.segments)]
 
 
@@ -435,12 +547,12 @@ def _join_video(chains: list[str], pieces: list[Piece], rate: str) -> str:
         ) + f"concat=n={len(chains)}:v=1:a=0[vj];\n"
     # xfade needs one frame rate and time base on both sides
     parts = [f"{c},fps={rate}[v{k}]" for k, c in enumerate(chains)]
-    length = sum(e - s for s, e in pieces[0].segments)
+    length = sum(e - s for s, e in pieces[0].segments) / pieces[0].speed
     last = "[v0]"
     for k in range(1, len(pieces)):
         out = "[vj]" if k == len(pieces) - 1 else f"[j{k}]"
         piece = pieces[k]
-        here = sum(e - s for s, e in piece.segments)
+        here = sum(e - s for s, e in piece.segments) / piece.speed
         if piece.overlap > 0:
             parts.append(f"{last}[v{k}]xfade=transition={piece.transition}"
                          f":duration={piece.overlap:.6f}:offset={length - piece.overlap:.6f}{out}")
@@ -450,6 +562,39 @@ def _join_video(chains: list[str], pieces: list[Piece], rate: str) -> str:
             length += here
         last = out
     return ";\n".join(parts) + ";\n"
+
+
+_NVENC: dict[str, bool] = {}  # one test encode per run
+
+
+def nvenc_works() -> bool:
+    """Whether ffmpeg can encode with NVIDIA NVENC here (built in, and a GPU with a driver)."""
+    if "ok" not in _NVENC:
+        cmd = [_require("ffmpeg"), "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+               "-i", "color=c=black:s=256x256:d=0.1", "-c:v", "h264_nvenc", "-f", "null", "-"]
+        try:
+            ok = subprocess.run(cmd, capture_output=True, timeout=FFPROBE_TIMEOUT_S,
+                                check=False).returncode == 0
+        except subprocess.TimeoutExpired:
+            ok = False
+        _NVENC["ok"] = ok
+    return _NVENC["ok"]
+
+
+def video_encoder(choice: str) -> str:
+    """The ffmpeg encoder for render.encoder: cpu, nvenc, or auto (NVENC when it works)."""
+    if choice == "nvenc" or (choice == "auto" and nvenc_works()):
+        return "h264_nvenc"
+    return "libx264"
+
+
+def _video_codec_args(encoder: str, encode: EncodeStyle, render: RenderStyle) -> list[str]:
+    if encoder == "h264_nvenc":  # constant quality like x264's crf
+        return ["-c:v", "h264_nvenc", "-preset", render.nvenc_preset, "-tune", "hq",
+                "-rc", "vbr", "-cq", str(encode.crf), "-b:v", "0", "-profile:v", "high",
+                "-pix_fmt", "yuv420p"]
+    return ["-c:v", "libx264", "-preset", encode.preset, "-crf", str(encode.crf),
+            "-profile:v", "high"]
 
 
 def render_reel(
@@ -463,24 +608,29 @@ def render_reel(
     fps: float,
     render: RenderStyle,
     two_pass_loudness: bool,
+    voice: VoiceStyle | None = None,
+    grade: GradeStyle | None = None,
+    overlays: list[Overlay] | None = None,
+    encoder: str = "libx264",
 ) -> Path:
-    """Cut, crop, scale, caption and loudness-level the clips into a vertical H.264/AAC file.
+    """Cut, crop, scale, grade, caption and loudness-level the clips into a vertical H.264/AAC file.
 
     Runs ffmpeg in `workdir`, so `captions_file`, `fonts_dir` and crop command files are
     relative to it. `select` keeps frames in source order, so each piece reads its own copy
     of its clip; the pieces are joined in order.
     """
     rate = frame_rate(fps)
-    half = 0.5 / fps
     inputs: list[str] = []
     chains = []
     for k, piece in enumerate(pieces):
         last = max(e for _, e in piece.segments)
         inputs += ["-t", f"{last + 1.0:.3f}", "-i", str(piece.path.resolve())]
+        half = 0.5 * piece.speed / fps  # half a frame of what is taken
         select = "+".join(f"between(t,{s - half:.6f},{e - half:.6f})" for s, e in piece.segments)
+        take = rate if piece.speed >= 1 else f"{fps / piece.speed:.6f}"
         x, y, w, h = piece.crop
         chains.append(
-            f"[{k}:v]fps={rate},select='{select}',setpts=N/(({rate})*TB),"
+            f"[{k}:v]fps={take},select='{select}',setpts=N/(({rate})*TB),"
             + (f"sendcmd=f={piece.crop_commands_file}," if piece.crop_commands_file else "")
             + f"{piece.crop_name}=w={w}:h={h}:x={x}:y={y},"
             + (
@@ -490,17 +640,20 @@ def render_reel(
             )
             + f"scale={encode.width}:{encode.height}:flags={encode.scale_flags},setsar=1"
         )
-    finish = f"ass=filename={captions_file}:fontsdir={fonts_dir},format=yuv420p[vout]"
-    if len(chains) == 1:
-        video = chains[0] + "," + finish
-    else:
-        video = _join_video(chains, pieces, rate) + "[vj]" + finish
+    look = grade_filter(grade)
+    finish = (f"{look}," if look else "") + (
+        f"ass=filename={captions_file}:fontsdir={fonts_dir},format=yuv420p[vout]")
+    base = chains[0] + "[vj];\n" if len(chains) == 1 else _join_video(chains, pieces, rate)
     cuts = piece_cuts(pieces)
     audio_args, index = _audio_inputs(cuts, len(pieces))
-    norm = _loudnorm(cuts, workdir, render, render.true_peak_db, two_pass_loudness)
+    shown = overlays or []
+    over, top = _overlay_chain(shown, len(pieces) + audio_args.count("-i"), rate, encode,
+                               "[vj]")
+    video = base + over + top + finish
+    norm = _loudnorm(cuts, workdir, render, render.true_peak_db, two_pass_loudness, voice)
     graph = ";\n".join([
         video,
-        _audio_chain(cuts, index, render.fade_ms / 1000),
+        _audio_chain(cuts, index, render.fade_ms / 1000, voice),
         f"[ac]{norm},aresample=48000[aout]",
     ])
     script = workdir / "render.filter"
@@ -509,9 +662,9 @@ def render_reel(
     partial = target.with_name(target.stem + ".partial" + target.suffix)
     _run_ffmpeg(
         [_require("ffmpeg"), "-hide_banner", "-nostats", "-y", *inputs, *audio_args,
-         *_graph_args(script.resolve()), "-map", "[vout]", "-map", "[aout]",
-         "-c:v", "libx264", "-preset", encode.preset, "-crf", str(encode.crf),
-         "-profile:v", "high", "-r", rate,
+         *_overlay_inputs(shown), *_graph_args(script.resolve()),
+         "-map", "[vout]", "-map", "[aout]",
+         *_video_codec_args(encoder, encode, render), "-r", rate,
          "-c:a", "aac", "-b:a", render.audio_bitrate, "-ar", "48000",
          "-movflags", "+faststart", "-shortest", str(partial.resolve())],
         "Rendering the video",
@@ -587,3 +740,50 @@ def grab_frame(path: Path, t: float, width: int, height: int) -> NDArray[np.uint
         detail = result.stderr.decode(errors="replace").strip()[-200:] or "no frame there"
         raise StageError(f"Couldn't read the frame at {t:.2f} s of {path.name}: {detail}")
     return np.frombuffer(result.stdout[:size], dtype=np.uint8).reshape(height, width, 3)
+
+
+def gray_frames(path: Path, start: float, duration: float, fps: float, size: int
+                ) -> NDArray[np.uint8]:
+    """Grey frames of part of the video, `fps` per second, squeezed to size x size: for
+    measuring camera shake. Shape (frames, size, size)."""
+    cmd = [
+        _require("ffmpeg"), "-hide_banner", "-loglevel", "error", "-ss", f"{max(0.0, start):.3f}",
+        "-t", f"{duration:.3f}", "-i", str(path),
+        "-vf", f"fps={fps:g},scale={size}:{size},format=gray", "-f", "rawvideo", "-",
+    ]
+    data = _media_bytes(cmd, f"frames of {path.name}")
+    count = len(data) // (size * size)
+    return np.frombuffer(data[:count * size * size], dtype=np.uint8).reshape(count, size, size)
+
+
+def proxy_still(path: Path, t: float, height: int) -> bytes:
+    """A JPEG of the video at `t` seconds, `height` pixels high, for a vision model."""
+    cmd = [
+        _require("ffmpeg"), "-hide_banner", "-loglevel", "error", "-ss", f"{max(0.0, t):.3f}",
+        "-i", str(path), "-frames:v", "1", "-vf", f"scale=-2:{height}", "-q:v", "4",
+        "-f", "image2", "-c:v", "mjpeg", "-",
+    ]
+    return _media_bytes(cmd, f"a still of {path.name}")
+
+
+def proxy_clip(path: Path, start: float, duration: float, height: int, fps: float) -> bytes:
+    """A small silent MP4 of part of the video, for a video model."""
+    cmd = [
+        _require("ffmpeg"), "-hide_banner", "-loglevel", "error", "-ss", f"{max(0.0, start):.3f}",
+        "-t", f"{duration:.3f}", "-i", str(path), "-vf", f"scale=-2:{height},fps={fps:g}",
+        "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-pix_fmt", "yuv420p",
+        "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "-",
+    ]
+    return _media_bytes(cmd, f"a clip of {path.name}")
+
+
+def _media_bytes(cmd: list[str], what: str) -> bytes:
+    try:
+        result = subprocess.run(cmd, capture_output=True, timeout=FFPROBE_TIMEOUT_S * 4,
+                                check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise StageError(f"Making {what} timed out.") from exc
+    if result.returncode != 0 or not result.stdout:
+        tail = result.stderr.decode(errors="replace").strip().splitlines()[-1:] or ["no output"]
+        raise StageError(f"Making {what} failed: {tail[0]}")
+    return result.stdout

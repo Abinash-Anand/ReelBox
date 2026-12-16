@@ -24,6 +24,8 @@ from reelbox.contracts import (
 )
 from reelbox.stages.frame import plan_job_framing
 from reelbox.stages.render import (
+    _wrap_title,
+    audio_style,
     callout_box,
     crop_commands,
     inside,
@@ -110,6 +112,28 @@ def test_final_render_is_vertical_level_and_cut(speech_clip: Path, tmp_path: Pat
     assert level.integrated == pytest.approx(STYLE.render.loudness_lufs, abs=1.0)
     assert level.true_peak <= STYLE.render.true_peak_db
     assert not list((tmp_path / "out").glob("*.partial*"))
+
+
+def test_reel_without_speech_keeps_its_background_sound_soft(
+    speech_clip: Path, tmp_path: Path
+) -> None:
+    """Wind and steps are levelled to ambient_lufs, not to speech loudness."""
+    plan = EditPlan(segments=[Segment(start=0.0, end=4.0)], captions=[])
+    _, framing = _plan()
+    out = tmp_path / "reel.mp4"
+    render(tmp_path / "job", speech_clip, plan, framing, STYLE, out, preview=False)
+    assert STYLE.render.ambient_lufs is not None
+    level = media.measure_loudness(out, tmp_path)
+    assert level.integrated == pytest.approx(STYLE.render.ambient_lufs, abs=1.0)
+
+
+def test_audio_style_levels_speech_and_scenery_differently() -> None:
+    speech, _ = _plan()
+    scenery = EditPlan(segments=[Segment(start=0.0, end=4.0)], captions=[])
+    assert audio_style(speech, STYLE.render).loudness_lufs == STYLE.render.loudness_lufs
+    assert audio_style(scenery, STYLE.render).loudness_lufs == STYLE.render.ambient_lufs
+    off = STYLE.render.model_copy(update={"ambient_lufs": None})
+    assert audio_style(scenery, off).loudness_lufs == off.loudness_lufs
 
 
 def test_preview_is_small_and_in_the_job_folder(speech_clip: Path, tmp_path: Path) -> None:
@@ -314,6 +338,14 @@ def test_mixed_sizes_rotation_and_silent_clips_render_without_stretching(
         assert _square_shape(media.grab_frame(reel, t, 540, 960)) == pytest.approx(1.0, abs=0.06)
 
 
+def test_title_lines_are_balanced() -> None:
+    assert _wrap_title("Winter evenings in Stuttgart", 18) == ["Winter evenings", "in Stuttgart"]
+    assert _wrap_title("Stuttgart", 18) == ["Stuttgart"]
+    assert _wrap_title("Stuttgart in winter", 22) == ["Stuttgart in winter"]
+    assert _wrap_title("Geschwindigkeitsbegrenzungsschild am Markt", 18) == [
+        "Geschwindigkeitsbegrenzungsschild", "am Markt"]
+
+
 TITLES = ["Stuttgart", "Stuttgart in winter: a slow walk through the old town",
           "Geschwindigkeitsbegrenzungsschild am Marktplatz"]
 
@@ -403,6 +435,43 @@ def test_crossfade_shortens_the_render_and_keeps_audio_in_step(
         assert "Dialogue: 0,0:00:00.00,0:00:01.10," in ass  # "Blue first" makes way for it
 
 
+def test_zoom_whip_and_blur_transitions_render(red_then_blue: Path, tmp_path: Path) -> None:
+    framing = Framing(
+        source_width=640, source_height=360, crop=CropBox(x=218, y=0, width=202, height=360)
+    )
+    for kind in ("zoom", "whip", "blur"):
+        plan = EditPlan(
+            segments=[Segment(start=4.0, end=5.5), Segment(start=0.5, end=2.0)],
+            captions=[chunk(4.0, 5.4, "Blue first"), chunk(0.6, 1.9, "then red")],
+            hook=Segment(start=4.0, end=5.5),
+            transitions=[Transition(after=0, kind=kind, duration_s=0.5)],
+        )
+        result = render(tmp_path / kind, red_then_blue, plan, framing, FAST,
+                        tmp_path / "x.mp4", preview=True)
+        info = media.probe(Path(result.output.path))
+        assert info.duration_s == pytest.approx(2.5, abs=0.1)
+        early = media.grab_frame(Path(result.output.path), 0.3, 54, 96)[5, 27].astype(int)
+        late = media.grab_frame(Path(result.output.path), 2.2, 54, 96)[5, 27].astype(int)
+        assert early[2] > 150 and late[0] > 150  # blue before, red after
+
+
+def test_grade_changes_the_picture(red_then_blue: Path, tmp_path: Path) -> None:
+    framing = Framing(
+        source_width=640, source_height=360, crop=CropBox(x=218, y=0, width=202, height=360)
+    )
+    plan = EditPlan(segments=[Segment(start=3.5, end=5.0)], captions=[],
+                    hook=Segment(start=3.5, end=5.0))
+    grey = FAST.model_copy(deep=True)
+    grey.grade.enabled, grey.grade.saturation = True, 0.0
+    plain = render(tmp_path / "plain", red_then_blue, plan, framing, FAST, tmp_path / "p.mp4",
+                   preview=True)
+    graded = render(tmp_path / "grey", red_then_blue, plan, framing, grey, tmp_path / "g.mp4",
+                    preview=True)
+    before = media.grab_frame(Path(plain.output.path), 0.7, 54, 96)[48, 27].astype(int)
+    after = media.grab_frame(Path(graded.output.path), 0.7, 54, 96)[48, 27].astype(int)
+    assert before[2] - before[0] > 200 and abs(after[2] - after[0]) < 20  # blue turned grey
+
+
 def test_accents_and_callouts_are_written_to_the_captions(tmp_path: Path) -> None:
     style = load_style(mood="crisp")
     style.graphics.accents_per_min = 4
@@ -414,3 +483,107 @@ def test_accents_and_callouts_are_written_to_the_captions(tmp_path: Path) -> Non
     assert "hours {\\1c&H0000D4FF&}editing{\\1c&H00FFFFFF&}" in text
     assert text.count("\\t(") == 2 and "\\fscx110" not in text
     assert text.count("\\p1") == 1  # one callout, on the question
+
+
+def test_spoken_word_is_highlighted_one_event_per_word(tmp_path: Path) -> None:
+    from reelbox.stages.render import caption_word_times
+
+    style = load_style(mood="crisp")
+    assert style.captions.highlight
+    c = chunk(0.0, 1.5, "Big news", "today").model_copy(update={"word_starts": [0.1, 0.5, 1.0]})
+    segments = [Segment(start=0, end=2)]
+    layouts, _ = layout_captions([c], segments, style)
+    times = caption_word_times([c], layouts, segments, None)
+    assert times == {0: pytest.approx([0.1, 0.5, 1.0])}
+    text = write_ass(layouts, style, tmp_path / "c.ass", word_times=times).read_text()
+    events = [line for line in text.splitlines() if line.startswith("Dialogue: 0,")]
+    lit = "{\\1c&H0000D4FF&}"
+    assert len(events) == 3
+    assert events[0].startswith("Dialogue: 0,0:00:00.00,0:00:00.50,")
+    assert f"{lit}Big" in events[0] and f"{lit}news" in events[1] and f"{lit}today" in events[2]
+    assert events[2].split(",")[2] == "0:00:01.50"
+    plain = style.model_copy(deep=True)
+    plain.captions.highlight = False
+    text = write_ass(layouts, plain, tmp_path / "p.ass", word_times=times).read_text()
+    assert text.count("Dialogue: 0,") == 1 and lit not in text
+
+
+def test_word_times_only_when_text_and_words_match() -> None:
+    from reelbox.contracts import EditPlan, Transcript, Word
+    from reelbox.stages.plan import with_word_times
+
+    words = [Word(text=t, start=s, end=s + 0.2, probability=0.9)
+             for t, s in [("um", 0.0), ("Big", 0.3), ("news", 0.6)]]
+    t = Transcript(language="en", language_probability=1, duration_s=2, backend="x", model="x",
+                   words=words)
+    plan = EditPlan(segments=[Segment(start=0, end=1)], captions=[
+        chunk(0.3, 0.8, "Big news").model_copy(update={"word_indices": [1, 2]}),
+        chunk(0.3, 0.8, "Big news").model_copy(update={"word_indices": [2]}),
+    ])
+    out = with_word_times(plan, t)
+    assert out.captions[0].word_starts == [0.3, 0.6]
+    assert out.captions[1].word_starts == []
+
+
+def test_speech_pieces_are_matched_to_their_median_level(
+    speech_clip: Path, tmp_path: Path
+) -> None:
+    import subprocess
+
+    from reelbox.stages.render import match_levels
+
+    quiet = tmp_path / "quiet.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(speech_clip), "-c:v", "copy",
+                    "-af", "volume=-6dB", str(quiet)], check=True)
+
+    def piece(path: Path) -> media.Piece:
+        return media.Piece(path=path, has_audio=True, segments=[(0.0, 3.0)], crop=(0, 0, 2, 2))
+
+    pieces = [piece(speech_clip), piece(quiet), piece(speech_clip)]
+    gains = match_levels(pieces, [True, True, True], tmp_path, STYLE)
+    assert gains[0] == 0.0 and gains[2] == 0.0
+    assert gains[1] == pytest.approx(6.0, abs=0.6)
+    assert match_levels(pieces, [True, False, True], tmp_path, STYLE) == [0.0, 0.0, 0.0]
+    capped = STYLE.model_copy(deep=True)
+    capped.render.level_match_max_db = 2
+    assert match_levels(pieces, [True, True, True], tmp_path, capped)[1] == 2.0
+
+
+def test_slow_motion_takes_every_source_frame_and_keeps_audio_in_step(
+    fast_clip: Path, tmp_path: Path
+) -> None:
+    framing = Framing(
+        source_width=320, source_height=180, crop=CropBox(x=110, y=0, width=100, height=180)
+    )
+    plan = EditPlan(segments=[Segment(start=0.5, end=2.0, kind="scene", speed=0.5)],
+                    captions=[])
+    style = FAST.model_copy(deep=True)
+    style.render.preview_max_fps = 30
+    result = render(tmp_path / "slow", fast_clip, plan, framing, style, tmp_path / "s.mp4",
+                    preview=True)
+    reel = Path(result.output.path)
+    info = media.probe(reel)
+    assert info.duration_s == pytest.approx(3.0, abs=0.07)  # 1.5 s at half speed
+    assert info.video_duration_s is not None and info.audio_duration_s is not None
+    assert abs(info.video_duration_s - info.audio_duration_s) <= 1 / 30 + 1e-3
+    hashes = subprocess.run(["ffmpeg", "-v", "error", "-i", str(reel), "-map", "0:v",
+                             "-f", "framemd5", "-"], capture_output=True, text=True, check=True)
+    md5 = [line.rsplit(",", 1)[-1].strip() for line in hashes.stdout.splitlines()
+           if line and not line.startswith("#")]
+    assert len(md5) == pytest.approx(90, abs=2)
+    assert all(a != b for a, b in zip(md5, md5[1:], strict=False))  # real frames, no repeats
+
+
+def test_a_failed_gpu_encode_is_redone_on_the_cpu(red_then_blue: Path, tmp_path: Path) -> None:
+    if media.nvenc_works():
+        pytest.skip("this machine has a working NVENC: nothing falls back")
+    framing = Framing(
+        source_width=640, source_height=360, crop=CropBox(x=218, y=0, width=202, height=360)
+    )
+    plan = EditPlan(segments=[Segment(start=0.5, end=1.5)], captions=[])
+    gpu = FAST.model_copy(deep=True)
+    gpu.render.encoder = "nvenc"
+    result = render(tmp_path / "gpu", red_then_blue, plan, framing, gpu, tmp_path / "g.mp4",
+                    preview=True)
+    assert any("GPU encoder failed" in w for w in result.warnings)
+    assert media.probe(Path(result.output.path)).video_codec == "h264"

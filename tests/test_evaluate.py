@@ -22,6 +22,8 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli, "make_transcriber", lambda style: FakeTranscriber(words=WORDS))
     monkeypatch.setattr(cli, "make_face_detector", lambda style: None)
     monkeypatch.setattr(cli, "make_llm", lambda style: None)
+    monkeypatch.setattr(cli, "make_proofreader", lambda style: None)
+    monkeypatch.setattr(cli, "make_vision", lambda style: None)
 
 
 def _finished(clips: dict[str, Path], tmp_path: Path) -> tuple[Path, str]:
@@ -132,3 +134,59 @@ def test_contact_times_cover_cuts_and_stay_inside_the_reel() -> None:
     times = evaluate.contact_times(5.0, [2.5], 2.0, 30)
     assert times == [0.0, 2.0, 2.47, 2.52, 4.0]
     assert evaluate.contact_times(4.0, [], 2.0, 30) == [0.0, 2.0]
+
+
+def test_voice_snr_is_speech_over_the_noise_floor() -> None:
+    import numpy as np
+
+    from reelbox.evaluate import voice_snr_db
+
+    rate = 16000
+    t = np.arange(rate * 4) / rate
+    noise = 0.001 * np.random.default_rng(1).standard_normal(len(t))
+    speech = np.where((t % 1.0) < 0.6, 0.3 * np.sin(2 * np.pi * 220 * t), 0.0)
+    snr = voice_snr_db((speech + noise).astype(np.float32), rate)
+    assert snr is not None and 45 < snr < 55  # 0.21 rms vs 0.001 rms
+    assert voice_snr_db(np.zeros(rate, dtype=np.float32), rate) is None  # digital silence
+
+
+def test_face_in_frame_looks_at_the_rendered_reel(
+    clips: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reelbox.contracts import CropBox, Framing, JobFraming
+    from reelbox.stages import frame
+    from reelbox.stages.frame import Face
+
+    found: list[list[Face]] = []
+
+    class FakeDetector:
+        def __init__(self, model: Path, min_confidence: float) -> None:
+            pass
+
+        def detect(self, frame: object) -> list[Face]:
+            return found.pop(0)
+
+    monkeypatch.setattr(frame, "YuNetDetector", FakeDetector)
+    face = Framing(source_width=640, source_height=360, method="face",
+                   crop=CropBox(x=218, y=0, width=202, height=360))
+    segments = [Segment(start=0.5, end=1.5), Segment(start=2.0, end=3.0),
+                Segment(start=4.0, end=5.0, kind="scene")]
+    bounds = [(0.0, 6.0)]
+    whole = Face(x=100, y=200, w=60, h=80, score=0.9)
+    clipped = Face(x=5, y=200, w=60, h=80, score=0.9)  # half out of the left edge
+    # piece 1: a whole face at once; piece 2: clipped, or nothing, at every look and scale
+    found[:] = [[whole]] + [[clipped], []] * 3
+    share = evaluate.face_in_frame_share(clips["ok"], JobFraming(clips=[face]), bounds,
+                                         segments, [0.0, 0.0, 0.0], STYLE, (1080, 1920))
+    assert share == 0.5 and found == []  # the scene is not checked
+    found[:] = [[], [], [], [whole]]  # a turned head first, then the face at half scale
+    one = evaluate.face_in_frame_share(clips["ok"], JobFraming(clips=[face]), bounds,
+                                       segments[:1], [0.0], STYLE, (1080, 1920))
+    assert one == 1.0 and found == []
+    center = face.model_copy(update={"method": "center"})
+    assert evaluate.face_in_frame_share(clips["ok"], JobFraming(clips=[center]), bounds,
+                                        segments, [0.0, 0.0, 0.0], STYLE, (1080, 1920)) is None
+    hidden = evaluate.face_in_frame_share(clips["ok"], JobFraming(clips=[face]), bounds,
+                                          segments[:1], [0.0], STYLE, (1080, 1920),
+                                          covered=[(0.0, 5.0)])
+    assert hidden is None  # all of it under b-roll: nothing to look at
