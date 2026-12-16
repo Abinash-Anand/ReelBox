@@ -4,7 +4,8 @@
 transcription:
   model: medium         # faster-whisper size: tiny, base, small, medium, large-v3 (medium: tuning log)
   device: auto          # auto, cpu or cuda
-  compute_type: int8    # int8 is fast on CPU; float16 on a GPU
+  compute_type: int8    # on the CPU: int8 is fast
+  gpu_compute_type: float16  # on an NVIDIA GPU (device auto finds it; falls back to the CPU)
   languages: [en, de]   # languages you record in; others get a warning
   beam_size: 5
   echo_max_probability: 0.5   # a low-confidence word repeating the previous word's end ("textbook. book.")
@@ -191,6 +192,8 @@ render:
   final:   {preset: medium, scale_flags: lanczos}
   preview: {width: 540, height: 960, crf: 30, preset: ultrafast, scale_flags: fast_bilinear}
   preview_max_fps: 30      # previews stay quick to make
+  encoder: auto            # auto (NVIDIA NVENC when it works, else CPU), cpu or nvenc
+  nvenc_preset: p5         # NVENC speed/quality: p1 fastest ... p7 best
   audio_bitrate: 320k      # AAC overshoots peaks less at higher bitrates (MEMO)
   loudness_lufs: -14
   level_match_max_db: 6    # speech pieces meet at one level (jumps were 2-4 dB apart)

@@ -159,8 +159,9 @@ class Transcript(BaseModel):
 
 class TranscriptionStyle(BaseModel):
     model: str
-    device: str
-    compute_type: str
+    device: str  # auto (CUDA when there is an NVIDIA GPU), cpu or cuda
+    compute_type: str  # on the CPU
+    gpu_compute_type: str = "float16"  # on CUDA (medium fits a 4 GB card)
     languages: list[str] = Field(min_length=1)
     beam_size: int = Field(ge=1)
     # A word that repeats the end of the word before it, touching it and at low confidence,
@@ -260,6 +261,10 @@ class RenderStyle(BaseModel):
     final: FinalEncode
     preview: EncodeStyle
     preview_max_fps: float = Field(gt=0)  # previews stay fast
+    # Video encoder: cpu (libx264), nvenc (NVIDIA GPU) or auto (NVENC when a test encode works).
+    # A failed NVENC render is redone with libx264.
+    encoder: Literal["auto", "cpu", "nvenc"] = "cpu"
+    nvenc_preset: str = "p5"  # p1 fastest ... p7 best
     audio_bitrate: str
     loudness_lufs: float
     # Speech pieces (a moved hook, another clip) are matched to their median level before the

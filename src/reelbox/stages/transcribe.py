@@ -147,6 +147,9 @@ def transcribe(
         words=tighten_words(merge_echoes(out.words, style), samples, rate, style),
     )
     warnings = []
+    fell_back = getattr(backend, "fell_back", None)
+    if isinstance(fell_back, str):
+        warnings.append(fell_back)
     if not transcript.words:
         warnings.append("No speech found, so the Reel is made from the picture only.")
     elif transcript.language not in style.languages:
@@ -159,6 +162,18 @@ def transcribe(
     return TranscribeResult(transcript=transcript, warnings=warnings)
 
 
+def resolve_device(device: str) -> str:
+    """"auto": CUDA when CTranslate2 sees an NVIDIA GPU, else the CPU."""
+    if device != "auto":
+        return device
+    try:
+        import ctranslate2  # type: ignore[import-untyped]
+
+        return "cuda" if ctranslate2.get_cuda_device_count() > 0 else "cpu"
+    except Exception:  # no CUDA runtime at all
+        return "cpu"
+
+
 class FasterWhisperBackend:
     """Local Whisper via faster-whisper. The model downloads once, on first use."""
 
@@ -168,6 +183,8 @@ class FasterWhisperBackend:
         self.model = style.model
         self._style = style
         self._model: Any = None
+        self.device = resolve_device(style.device)
+        self.fell_back: str | None = None  # why the GPU wasn't used, after a fallback
 
     def _load(self) -> Any:
         if self._model is None:
@@ -178,10 +195,12 @@ class FasterWhisperBackend:
                     "faster-whisper isn't installed.", 'Run: pip install -e ".[dev]"'
                 ) from err
             try:
-                self._model = WhisperModel(
-                    self.model, device=self._style.device, compute_type=self._style.compute_type
-                )
+                compute = (self._style.gpu_compute_type if self.device == "cuda"
+                           else self._style.compute_type)
+                self._model = WhisperModel(self.model, device=self.device, compute_type=compute)
             except Exception as err:  # download or model errors come in many types
+                if self.device == "cuda":
+                    return self._to_cpu(err)
                 raise StageError(
                     f"Couldn't load the Whisper model '{self.model}' ({err}).",
                     "Check your internet connection for the first download, "
@@ -189,9 +208,26 @@ class FasterWhisperBackend:
                 ) from err
         return self._model
 
+    def _to_cpu(self, err: Exception) -> Any:
+        """The GPU failed (often missing CUDA/cuDNN libraries): carry on on the CPU."""
+        self.fell_back = f"Whisper couldn't use the GPU ({str(err)[:120]}), so it ran on the CPU."
+        self.device, self._model = "cpu", None
+        return self._load()
+
     def transcribe(self, samples: NDArray[np.float32], sample_rate: int) -> BackendOutput:
         if sample_rate != media.SPEECH_SAMPLE_RATE:
             raise StageError(f"Audio is {sample_rate} Hz; Whisper needs 16000 Hz.")
+        try:
+            return self._transcribe(samples)
+        except StageError:
+            raise
+        except Exception as err:  # CUDA errors show up while the segments are read
+            if self.device != "cuda":
+                raise
+            self._to_cpu(err)
+            return self._transcribe(samples)
+
+    def _transcribe(self, samples: NDArray[np.float32]) -> BackendOutput:
         language = self._style.languages[0] if len(self._style.languages) == 1 else None
         segments, info = self._load().transcribe(
             samples,

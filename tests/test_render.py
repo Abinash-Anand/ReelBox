@@ -572,3 +572,18 @@ def test_slow_motion_takes_every_source_frame_and_keeps_audio_in_step(
            if line and not line.startswith("#")]
     assert len(md5) == pytest.approx(90, abs=2)
     assert all(a != b for a, b in zip(md5, md5[1:], strict=False))  # real frames, no repeats
+
+
+def test_a_failed_gpu_encode_is_redone_on_the_cpu(red_then_blue: Path, tmp_path: Path) -> None:
+    if media.nvenc_works():
+        pytest.skip("this machine has a working NVENC: nothing falls back")
+    framing = Framing(
+        source_width=640, source_height=360, crop=CropBox(x=218, y=0, width=202, height=360)
+    )
+    plan = EditPlan(segments=[Segment(start=0.5, end=1.5)], captions=[])
+    gpu = FAST.model_copy(deep=True)
+    gpu.render.encoder = "nvenc"
+    result = render(tmp_path / "gpu", red_then_blue, plan, framing, gpu, tmp_path / "g.mp4",
+                    preview=True)
+    assert any("GPU encoder failed" in w for w in result.warnings)
+    assert media.probe(Path(result.output.path)).video_codec == "h264"

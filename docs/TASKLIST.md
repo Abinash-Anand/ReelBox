@@ -97,7 +97,8 @@ video, audio models); the laptop (RTX 3050 Ti 4 GB, 16 GB RAM) does only what GW
 - [x] Slow motion on scenery (`motion.scene_speed`, serene 0.5): `Segment.speed`, timeline counts played length, render takes frames at rate/speed (real frames only: needs a 60 fps clip in a 30 fps Reel) and `atempo` on the sound. Stuttgart c3 (60 fps bridge) 2.1 s -> 4.2 s slowed; scenes no longer squeezed under 3 s. Speed ramps (gradual change) not built: constant speed per scene keeps the time mapping linear.
 
 ## Phase 14: The laptop
-- [ ] Run on the RTX 3050 Ti: NVENC encoding and GPU work for what stays local; measure speed.
+- [x] GPU options with CPU fallback: `render.encoder: auto` (one test encode decides NVENC, a failed NVENC render is redone with libx264 and warned), `transcription.device: auto` + `gpu_compute_type: float16` (a CUDA failure, e.g. missing cuDNN, reruns Whisper on the CPU and warns). Tested here on the fallback paths only (no GPU in the container).
+- [ ] Measure on the RTX 3050 Ti (needs the laptop): Whisper medium and the render of the full talk, CPU vs GPU. Here (4 CPUs): Whisper medium about 12 s per 30 s of audio; the 30 s talk Reel renders in about 1 min. For Whisper on the GPU, faster-whisper needs CUDA 12 cuBLAS and cuDNN 9 (its README: `pip install nvidia-cublas-cu12 nvidia-cudnn-cu12`).
 
 ## Phase 15: Ready to post, and the user's taste
 - [ ] Cover frame, post text and hashtags.

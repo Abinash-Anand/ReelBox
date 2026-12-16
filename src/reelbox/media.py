@@ -564,6 +564,39 @@ def _join_video(chains: list[str], pieces: list[Piece], rate: str) -> str:
     return ";\n".join(parts) + ";\n"
 
 
+_NVENC: dict[str, bool] = {}  # one test encode per run
+
+
+def nvenc_works() -> bool:
+    """Whether ffmpeg can encode with NVIDIA NVENC here (built in, and a GPU with a driver)."""
+    if "ok" not in _NVENC:
+        cmd = [_require("ffmpeg"), "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+               "-i", "color=c=black:s=256x256:d=0.1", "-c:v", "h264_nvenc", "-f", "null", "-"]
+        try:
+            ok = subprocess.run(cmd, capture_output=True, timeout=FFPROBE_TIMEOUT_S,
+                                check=False).returncode == 0
+        except subprocess.TimeoutExpired:
+            ok = False
+        _NVENC["ok"] = ok
+    return _NVENC["ok"]
+
+
+def video_encoder(choice: str) -> str:
+    """The ffmpeg encoder for render.encoder: cpu, nvenc, or auto (NVENC when it works)."""
+    if choice == "nvenc" or (choice == "auto" and nvenc_works()):
+        return "h264_nvenc"
+    return "libx264"
+
+
+def _video_codec_args(encoder: str, encode: EncodeStyle, render: RenderStyle) -> list[str]:
+    if encoder == "h264_nvenc":  # constant quality like x264's crf
+        return ["-c:v", "h264_nvenc", "-preset", render.nvenc_preset, "-tune", "hq",
+                "-rc", "vbr", "-cq", str(encode.crf), "-b:v", "0", "-profile:v", "high",
+                "-pix_fmt", "yuv420p"]
+    return ["-c:v", "libx264", "-preset", encode.preset, "-crf", str(encode.crf),
+            "-profile:v", "high"]
+
+
 def render_reel(
     *,
     pieces: list[Piece],
@@ -578,6 +611,7 @@ def render_reel(
     voice: VoiceStyle | None = None,
     grade: GradeStyle | None = None,
     overlays: list[Overlay] | None = None,
+    encoder: str = "libx264",
 ) -> Path:
     """Cut, crop, scale, grade, caption and loudness-level the clips into a vertical H.264/AAC file.
 
@@ -630,8 +664,7 @@ def render_reel(
         [_require("ffmpeg"), "-hide_banner", "-nostats", "-y", *inputs, *audio_args,
          *_overlay_inputs(shown), *_graph_args(script.resolve()),
          "-map", "[vout]", "-map", "[aout]",
-         "-c:v", "libx264", "-preset", encode.preset, "-crf", str(encode.crf),
-         "-profile:v", "high", "-r", rate,
+         *_video_codec_args(encoder, encode, render), "-r", rate,
          "-c:a", "aac", "-b:a", render.audio_bitrate, "-ar", "48000",
          "-movflags", "+faststart", "-shortest", str(partial.resolve())],
         "Rendering the video",

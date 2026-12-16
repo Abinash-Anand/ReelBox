@@ -104,3 +104,16 @@ def test_voice_cleanup_runs_inside_the_loudness_pass(speech_clip: Path, tmp_path
     voice = VoiceStyle(enabled=True, deess=0.3, compress_ratio=2.5, presence_db=2)
     stats = media.measure_cuts(cuts, tmp_path, 0.012, voice=voice)
     assert -40 < stats.integrated < 0
+
+
+def test_encoder_choice_and_nvenc_arguments() -> None:
+    from reelbox.config import load_style
+
+    style = load_style()
+    assert media.video_encoder("cpu") == "libx264"
+    assert media.video_encoder("nvenc") == "h264_nvenc"
+    assert media.video_encoder("auto") == ("h264_nvenc" if media.nvenc_works() else "libx264")
+    nvenc = media._video_codec_args("h264_nvenc", style.render.preview, style.render)
+    assert nvenc[:2] == ["-c:v", "h264_nvenc"] and "-cq" in nvenc and "-crf" not in nvenc
+    x264 = media._video_codec_args("libx264", style.render.preview, style.render)
+    assert x264[:2] == ["-c:v", "libx264"] and "-crf" in x264

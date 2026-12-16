@@ -174,3 +174,32 @@ def test_word_edges_are_trimmed_to_the_sound_never_grown() -> None:
     assert (out[1].start, out[1].end) == (2.2, 2.3)  # never below trim_min_word_ms
     off = style.model_copy(update={"trim_below_db": 0})
     assert tighten_words(words, samples, rate, off) == words
+
+
+def test_whisper_falls_back_to_the_cpu_when_cuda_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+    import types
+
+    from reelbox.stages import transcribe as tr
+
+    devices: list[str] = []
+
+    class FakeModel:
+        def __init__(self, name: str, device: str, compute_type: str) -> None:
+            devices.append(f"{device}/{compute_type}")
+            self.device = device
+
+        def transcribe(self, samples: object, **kwargs: object) -> tuple[list[object], object]:
+            if self.device == "cuda":
+                raise RuntimeError("Library cudnn_ops64_9.dll is not found")
+            return [], types.SimpleNamespace(language="en", language_probability=0.99)
+
+    monkeypatch.setitem(sys.modules, "faster_whisper",
+                        types.SimpleNamespace(WhisperModel=FakeModel))
+    style = load_style().transcription.model_copy(update={"device": "cuda"})
+    backend = tr.FasterWhisperBackend(style)
+    out = backend.transcribe(np.zeros(16000, dtype=np.float32), 16000)
+    assert out.words == [] and backend.device == "cpu"
+    assert devices == [f"cuda/{style.gpu_compute_type}", f"cpu/{style.compute_type}"]
+    assert backend.fell_back is not None and "cudnn" in backend.fell_back
+    assert tr.resolve_device("cpu") == "cpu"

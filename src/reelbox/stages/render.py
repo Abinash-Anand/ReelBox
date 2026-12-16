@@ -701,20 +701,31 @@ def render(
     target = job_dir / PREVIEW_FILE if preview else out_path
     audio = audio_style(plan, style.render)
     voice = style.voice if plan.captions else None  # scenery keeps its natural sound
-    media.render_reel(
-        pieces=pieces,
-        target=target,
-        workdir=job_dir,
-        captions_file=CAPTIONS_FILE,
-        fonts_dir=FONTS_DIR,
-        encode=encode,
-        fps=fps,
-        render=audio,
-        two_pass_loudness=not preview,
-        voice=voice,
-        grade=style.grade,
-        overlays=broll_overlays(plan, segments, shift, style),
-    )
+    def encode_with(encoder: str) -> None:
+        media.render_reel(
+            pieces=pieces,
+            target=target,
+            workdir=job_dir,
+            captions_file=CAPTIONS_FILE,
+            fonts_dir=FONTS_DIR,
+            encode=encode,
+            fps=fps,
+            render=audio,
+            two_pass_loudness=not preview,
+            voice=voice,
+            grade=style.grade,
+            overlays=broll_overlays(plan, segments, shift, style),
+            encoder=encoder,
+        )
+
+    encoder = media.video_encoder(style.render.encoder)
+    try:
+        encode_with(encoder)
+    except StageError as err:
+        if encoder == "libx264":
+            raise
+        warnings.append(f"The GPU encoder failed ({str(err)[:120]}), so the CPU encoded.")
+        encode_with("libx264")
     if not preview:
         cuts = media.piece_cuts(pieces)
 
