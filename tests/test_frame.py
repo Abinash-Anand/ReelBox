@@ -18,6 +18,7 @@ from reelbox.contracts import (
     ShotSample,
     SourceClip,
     StageError,
+    Zoom,
 )
 from reelbox.geometry import crop_at
 from reelbox.stages.frame import (
@@ -360,3 +361,66 @@ def test_used_shake_counts_only_planned_seconds() -> None:
     samples = [ShotSample(t=t / 10, shake=5.0 if t < 10 else 1.0) for t in range(30)]
     assert used_shake(samples, plan, 0.0, 3.0) == pytest.approx(1.0)
     assert used_shake(samples, plan, 3.0, 6.0) is None
+
+
+class PeopleDetector:
+    """Faces at fixed x fractions (y 0.4); `sizes` are face widths as a share of the frame
+    width; `two_until` (share of the clip) limits the second face to the start."""
+
+    def __init__(self, xs: list[float], sizes: list[float], two_until: float = 1.0) -> None:
+        self.xs, self.sizes, self.two_until, self.n = xs, sizes, two_until, 0
+
+    def detect(self, frame: NDArray[np.uint8]) -> list[Face]:
+        h, w = frame.shape[:2]
+        t = self.n / FR.sample_fps / 8.0
+        self.n += 1
+        faces = [Face(x=x * w, y=0.4 * h, w=s * w, h=s * w, score=0.95)
+                 for x, s in zip(self.xs, self.sizes, strict=True)]
+        return faces if t < self.two_until else faces[:1]
+
+
+def _box_x(framing: Framing, t: float) -> tuple[float, float]:
+    box = crop_at(framing, t)
+    return box.x / framing.source_width, (box.x + box.width) / framing.source_width
+
+
+def test_two_people_are_framed_together(landscape: Path) -> None:
+    result = plan_framing(media(1280, 720), landscape, PLAN, FR, ZONE,
+                          PeopleDetector([0.42, 0.58], [0.1, 0.09]))
+    framing = result.framing
+    assert framing.method == "group" and framing.base_scale == 1.0 and not result.warnings
+    for t in (0.5, 4.0, 7.5):
+        left, right = _box_x(framing, t)
+        assert left <= 0.42 - 0.05 and right >= 0.58 + 0.045  # both whole faces inside
+        assert abs((left + right) / 2 - 0.5) < 0.01
+
+
+def test_passer_by_and_brief_second_faces_keep_the_speaker_framing(landscape: Path) -> None:
+    small = plan_framing(media(1280, 720), landscape, PLAN, FR, ZONE,
+                         PeopleDetector([0.3, 0.7], [0.1, 0.05]))  # a quarter of the area
+    assert small.framing.method == "face"
+    brief = plan_framing(media(1280, 720), landscape, PLAN, FR, ZONE,
+                         PeopleDetector([0.3, 0.7], [0.1, 0.1], two_until=0.2))
+    assert brief.framing.method == "face"
+    off = FR.model_copy(update={"two_face_ratio": 0.0})
+    assert plan_framing(media(1280, 720), landscape, PLAN, off, ZONE,
+                        PeopleDetector([0.42, 0.58], [0.1, 0.09])).framing.method == "face"
+
+
+def test_people_too_far_apart_get_the_middle_and_a_warning(landscape: Path) -> None:
+    result = plan_framing(media(1280, 720), landscape, PLAN, FR, ZONE,
+                          PeopleDetector([0.2, 0.8], [0.1, 0.1]))
+    assert result.framing.method == "group" and "too far apart" in result.warnings[0]
+    left, right = _box_x(result.framing, 4.0)
+    assert abs((left + right) / 2 - 0.5) < 0.01
+
+
+def test_punch_ins_on_two_people_are_capped_to_keep_both(landscape: Path) -> None:
+    zooms = [Zoom(start=1.0, end=3.0, scale=1.2, ramp_s=0.3)]
+    tight = plan_framing(media(1280, 720), landscape, PLAN, FR, ZONE,
+                         PeopleDetector([0.42, 0.58], [0.1, 0.09]), zooms=zooms).framing
+    room = (720 * 9 / 16) / ((0.63 - 0.37) * 1280 + 2 * FR.group_margin * 720 * 9 / 16)
+    assert len(tight.zooms) == 1 and tight.zooms[0].scale == pytest.approx(room, abs=0.02)
+    wide = plan_framing(media(1280, 720), landscape, PLAN, FR, ZONE,
+                        PeopleDetector([0.2, 0.8], [0.1, 0.1]), zooms=zooms).framing
+    assert wide.zooms == []

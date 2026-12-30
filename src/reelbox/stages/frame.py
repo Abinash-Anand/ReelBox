@@ -278,11 +278,27 @@ def plan_drifts(
     return drifts
 
 
+Pair = tuple[float, float, float]  # two faces: left edge, right edge, mean centre height
+
+
+def _pair(faces: list[Face], style: FramingStyle) -> Pair | None:
+    """The two biggest faces, when the second is big enough to be a person in the shot (not
+    a passer-by): the box around both."""
+    if len(faces) < 2:
+        return None
+    a, b = sorted(faces, key=lambda f: f.w * f.h, reverse=True)[:2]
+    if b.w * b.h < style.second_face_min_share * a.w * a.h:
+        return None
+    return (min(a.x - a.w / 2, b.x - b.w / 2), max(a.x + a.w / 2, b.x + b.w / 2),
+            (a.y + b.y) / 2)
+
+
 def detect_path(
     source: Path, width: int, height: int, style: FramingStyle, detector: FaceDetector,
-    sizes: list[float] | None = None,
+    sizes: list[float] | None = None, pairs: list[Pair | None] | None = None,
 ) -> tuple[list[float], list[float | None], list[float | None]]:
-    """Face centre per sampled frame (None: no face). Face heights go into `sizes`."""
+    """Face centre per sampled frame (None: no face). Face heights go into `sizes`; with
+    `pairs`, two people's box per sampled frame (None: not two) in source pixels."""
     dw = min(DETECT_WIDTH, width) // 2 * 2
     dh = max(2, round(dw * height / width / 2) * 2)
     sx, sy = width / dw, height / dh
@@ -294,6 +310,9 @@ def detect_path(
         faces = [f for f in detector.detect(frame)
                  if f.score >= style.min_confidence and f.h * sy >= style.min_face_px]
         times.append(t)
+        if pairs is not None:
+            two = _pair(faces, style)
+            pairs.append(None if two is None else (two[0] * sx, two[1] * sx, two[2] * sy))
         if faces:
             face = _pick(faces, previous)
             previous = (face.x, face.y)
@@ -328,7 +347,8 @@ def plan_framing(
     if detector is None:
         return FramingResult(framing)
     sizes: list[float] = []
-    times, xs, ys = detect_path(source, width, height, style, detector, sizes)
+    pairs: list[Pair | None] = []
+    times, xs, ys = detect_path(source, width, height, style, detector, sizes, pairs)
     times = [offset + t for t in times]
     found = sum(x is not None for x in xs)
     if not times or found / len(times) < style.min_face_ratio:
@@ -337,6 +357,9 @@ def plan_framing(
             framing,
             [f"A face was found in only {share}% of the video, so it uses a centre crop."],
         )
+    two = sum(p is not None for p in pairs)
+    if style.two_face_ratio > 0 and two / len(times) >= style.two_face_ratio:
+        return group_framing(framing, times, pairs, style)
     path = smooth_path(times, _fill_gaps(xs), _fill_gaps(ys), crop.width, style)
     framing = framing.model_copy(update={
         "method": "face",
@@ -346,6 +369,29 @@ def plan_framing(
                           size_scale(sizes, crop, style)),
     })
     return FramingResult(framing)
+
+
+def group_framing(framing: Framing, times: list[float], pairs: list[Pair | None],
+                  style: FramingStyle) -> FramingResult:
+    """Two people: the crop follows the middle of both faces (frames with one face keep the
+    last middle), with no base zoom; punch-ins are capped so both faces and group_margin stay
+    in. Too far apart for 9:16 (in most frames): the crop sits between them, with a warning."""
+    crop = framing.crop
+    xs = [None if p is None else (p[0] + p[1]) / 2 for p in pairs]
+    ys = [None if p is None else p[2] for p in pairs]
+    path = smooth_path(times, _fill_gaps(xs), _fill_gaps(ys), crop.width, style)
+    widths = sorted(p[1] - p[0] for p in pairs if p is not None)
+    need = widths[int(0.9 * (len(widths) - 1))] + 2 * style.group_margin * crop.width
+    room = crop.width / need  # the largest zoom that still shows both
+    zooms = [z.model_copy(update={"scale": min(z.scale, room)}) for z in framing.zooms
+             if room > 1.001]
+    warnings = [] if room >= 1 else [
+        "The two people are too far apart for a 9:16 frame, so it sits between them."]
+    framing = framing.model_copy(update={
+        "method": "group", "path": path, "face_target_y": style.face_target_y,
+        "base_scale": 1.0, "zooms": zooms,
+    })
+    return FramingResult(framing, warnings)
 
 
 def plan_job_framing(

@@ -316,6 +316,13 @@ class FramingStyle(BaseModel):
     # A face smaller than this share of the frame height is zoomed towards it (stage talks
     # filmed from afar); 0 turns it off.
     min_face_share: float = Field(default=0.0, ge=0, lt=1)
+    # Two people (SPEC 33): a second face counts when its area is at least this share of the
+    # biggest (passers-by stay out); with two in at least two_face_ratio of the sampled frames
+    # the crop follows the middle of both faces and keeps group_margin (share of the crop
+    # width) beside them. two_face_ratio 0 turns it off.
+    second_face_min_share: float = Field(default=0.35, gt=0, le=1)
+    two_face_ratio: float = Field(default=0.30, ge=0, le=1)
+    group_margin: float = Field(default=0.06, ge=0, lt=0.5)
 
 
 class MotionStyle(BaseModel):
@@ -749,7 +756,7 @@ class Framing(BaseModel):
     source_width: int = Field(gt=0)
     source_height: int = Field(gt=0)
     crop: CropBox
-    method: str = "center"  # "center" or "face"
+    method: str = "center"  # "center", "face" or "group" (two people, framed together)
     path: list[FacePoint] = Field(default_factory=list)
     face_target_y: float = 0.5
     base_scale: float = Field(default=1.0, ge=1)

@@ -418,8 +418,9 @@ def face_in_frame_share(
     None: nothing to check. Looks at the output itself: the crop is centred on the face
     path by construction."""
     ev = style.eval
+    tracked = ("face", "group")
     pieces = [s for s in segments
-              if s.kind == "speech" and framing.clips[clip_at(bounds, s.start)].method == "face"]
+              if s.kind == "speech" and framing.clips[clip_at(bounds, s.start)].method in tracked]
     if not pieces:
         return None
     pieces = pieces[::max(1, math.ceil(len(pieces) / ev.face_checks_max))]
