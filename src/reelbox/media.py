@@ -24,6 +24,7 @@ from reelbox.contracts import (
     GradeStyle,
     MediaInfo,
     RenderStyle,
+    StabilizeStyle,
     StageError,
     VoiceStyle,
 )
@@ -583,6 +584,7 @@ class Piece:
     gain_db: float = 0.0  # level matching: this piece's audio is raised or lowered by this
     speed: float = 1.0  # below 1: slow motion (frames taken at rate / speed, played at rate)
     tonemap: str = ""  # tonemap_filter for an HDR clip: run at output size, after scaling
+    stabilize: str = ""  # stabilize_filter for a shaky clip: first, on the clip's frames
 
 
 @dataclass(frozen=True)
@@ -738,7 +740,8 @@ def render_reel(
         take = rate if piece.speed >= 1 else f"{fps / piece.speed:.6f}"
         x, y, w, h = piece.crop
         chains.append(
-            f"[{k}:v]fps={take},select='{select}',setpts=N/(({rate})*TB),"
+            f"[{k}:v]" + (f"{piece.stabilize}," if piece.stabilize else "")
+            + f"fps={take},select='{select}',setpts=N/(({rate})*TB),"
             + (f"sendcmd=f={piece.crop_commands_file}," if piece.crop_commands_file else "")
             + f"{piece.crop_name}=w={w}:h={h}:x={x}:y={y},"
             + (
@@ -861,6 +864,25 @@ def grab_frame(path: Path, t: float, width: int, height: int, *, crop: CropBox |
         detail = result.stderr.decode(errors="replace").strip()[-200:] or "no frame there"
         raise StageError(f"Couldn't read the frame at {t:.2f} s of {path.name}: {detail}")
     return np.frombuffer(result.stdout[:size], dtype=np.uint8).reshape(height, width, 3)
+
+
+def stab_detect(path: Path, target: Path, settings: StabilizeStyle) -> None:
+    """vid.stab's first pass over the whole upright clip: the camera's motion per frame, saved
+    to `target` (.trf). Whole clip, because render's transform counts frames from its start."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = target.with_name(target.name + ".part")
+    cmd = [_require("ffmpeg"), "-hide_banner", "-nostats", "-i", str(path), "-an", "-vf",
+           f"vidstabdetect=shakiness={settings.shakiness}:accuracy={settings.accuracy}"
+           f":result={filter_path(part)}", "-f", "null", "-"]
+    _run_ffmpeg(cmd, f"Measuring the camera motion of {path.name}")
+    part.replace(target)
+
+
+def stabilize_filter(trf: Path, settings: StabilizeStyle) -> str:
+    """vid.stab's second pass: steadies frames counted from the clip's start (put it before
+    anything that drops or renumbers frames)."""
+    return (f"vidstabtransform=input={filter_path(trf)}:smoothing={settings.smoothing}"
+            f":optzoom={settings.optzoom}:interpol={settings.interpol}")
 
 
 def gray_frames(path: Path, start: float, duration: float, fps: float, size: int

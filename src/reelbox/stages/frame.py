@@ -28,13 +28,19 @@ from reelbox.contracts import (
     MediaInfo,
     MotionStyle,
     SafeZone,
+    Shots,
+    ShotSample,
+    ShotStyle,
     SourceClip,
+    StabilizeStyle,
     StageError,
     Zoom,
 )
+from reelbox.shots import camera_shake
 from reelbox.timeline import Bounds, piece_starts, to_output
 
 FRAMING_FILE = "framing.json"
+STAB_DIR = "stab"  # vid.stab motion files, one per steadied clip
 TARGET_W, TARGET_H = 9, 16
 DETECT_WIDTH = 640
 SENTENCE_END = (".", "!", "?", "…")
@@ -376,3 +382,42 @@ def plan_job_framing(
             prefix = f"{clip.name}: " if len(clips) > 1 else ""
             warnings += [prefix + w for w in result.warnings]
     return JobFraming(clips=framings), warnings
+
+
+def used_shake(samples: list[ShotSample], plan: EditPlan, start: float, end: float
+               ) -> float | None:
+    """Mean shake of the samples inside the clip's planned segments; None if none fall there."""
+    spans = [(seg.start, seg.end) for seg in plan.segments if start - 1e-6 <= seg.start < end]
+    inside = [s.shake for s in samples if any(a - 1e-6 <= s.t < b for a, b in spans)]
+    return statistics.fmean(inside) if inside else None
+
+
+def stabilize_clips(framing: JobFraming, clips: list[SourceClip], bounds: Bounds,
+                    plan: EditPlan, shots: Shots | None, shot_style: ShotStyle,
+                    settings: StabilizeStyle, folder: Path) -> None:
+    """Steady used centre-crop clips that shake more than settings.shake_threshold: record
+    each one's shake and its vid.stab motion file (made once, kept in the job folder).
+    Shake comes from shots.json, measured here for clips it has no samples for (speech)."""
+    for k, (clip, clip_framing) in enumerate(zip(clips, framing.clips, strict=True)):
+        clip_framing.shake, clip_framing.stabilize = None, ""
+        start, end = bounds[k]
+        if not settings.enabled or clip_framing.method != "center":
+            continue
+        if not any(start - 1e-6 <= seg.start < end for seg in plan.segments):
+            continue
+        known = next((c.samples for c in shots.clips if c.clip == k), []) if shots else []
+        if not known:
+            frames = media.gray_frames(Path(clip.path), 0.0, end - start,
+                                       shot_style.sample_fps, shot_style.analysis_px)
+            known = [ShotSample(t=start + i / shot_style.sample_fps, shake=shake)
+                     for i, shake in enumerate(camera_shake(frames))]
+        shake = used_shake(known, plan, start, end)
+        if shake is None:
+            continue
+        clip_framing.shake = round(shake, 4)
+        if shake <= settings.shake_threshold:
+            continue
+        name = f"{STAB_DIR}/clip_{k}_s{settings.shakiness}a{settings.accuracy}.trf"
+        if not (folder / name).is_file():
+            media.stab_detect(Path(clip.path), folder / name, settings)
+        clip_framing.stabilize = name

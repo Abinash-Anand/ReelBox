@@ -8,9 +8,14 @@ from numpy.typing import NDArray
 from reelbox.config import load_style
 from reelbox.contracts import (
     CaptionChunk,
+    ClipShots,
     EditPlan,
+    Framing,
+    JobFraming,
     MediaInfo,
     Segment,
+    Shots,
+    ShotSample,
     SourceClip,
     StageError,
 )
@@ -22,6 +27,8 @@ from reelbox.stages.frame import (
     plan_job_framing,
     plan_zooms,
     smooth_path,
+    stabilize_clips,
+    used_shake,
 )
 
 STYLE = load_style(Path("config/style.yaml"))
@@ -301,3 +308,55 @@ def test_a_small_face_gets_a_gentle_base_zoom(landscape: Path) -> None:
     result = plan_framing(media(1280, 720), landscape, PLAN, near, ZONE,
                           Small(lambda t: (0.5, 0.35)))
     assert result.framing.base_scale > 1.0  # 4.5% of the height -> zoomed in
+
+
+def _steady_job(clip: Path, method: str = "center") -> tuple[JobFraming, list[SourceClip]]:
+    from reelbox import media as av
+
+    info = av.probe(clip)
+    framing = JobFraming(clips=[Framing(source_width=640, source_height=360,
+                                        crop=center_crop(640, 360), method=method)])
+    return framing, [SourceClip(path=str(clip), name="s", hash="s" * 64, media=info)]
+
+
+def test_shaky_centre_crop_clip_is_steadied(shaky_clip: Path, tmp_path: Path) -> None:
+    framing, clips = _steady_job(shaky_clip)
+    plan = EditPlan(segments=[Segment(start=0.5, end=3.5, kind="scene")], captions=[])
+    stabilize_clips(framing, clips, [(0.0, 4.0)], plan, None, STYLE.shots, STYLE.stabilize,
+                    tmp_path)
+    steadied = framing.clips[0]
+    assert steadied.shake is not None and steadied.shake > STYLE.stabilize.shake_threshold
+    assert steadied.stabilize.startswith("stab/") and (tmp_path / steadied.stabilize).is_file()
+    made = (tmp_path / steadied.stabilize).stat().st_mtime_ns
+    stabilize_clips(framing, clips, [(0.0, 4.0)], plan, None, STYLE.shots, STYLE.stabilize,
+                    tmp_path)
+    assert (tmp_path / steadied.stabilize).stat().st_mtime_ns == made  # kept, not redone
+
+
+def test_face_tracked_unused_and_steady_clips_are_left_as_shot(
+    shaky_clip: Path, landscape: Path, tmp_path: Path
+) -> None:
+    plan = EditPlan(segments=[Segment(start=0.5, end=3.5, kind="scene")], captions=[])
+    face, clips = _steady_job(shaky_clip, method="face")
+    stabilize_clips(face, clips, [(0.0, 4.0)], plan, None, STYLE.shots, STYLE.stabilize,
+                    tmp_path)
+    assert (face.clips[0].shake, face.clips[0].stabilize) == (None, "")
+    unused, clips = _steady_job(shaky_clip)
+    later = EditPlan(segments=[Segment(start=5.0, end=6.0, kind="scene")], captions=[])
+    stabilize_clips(unused, clips, [(0.0, 4.0)], later, None, STYLE.shots, STYLE.stabilize,
+                    tmp_path)
+    assert unused.clips[0].stabilize == ""
+    steady, clips = _steady_job(shaky_clip)
+    calm = Shots(clips=[ClipShots(clip=0, samples=[ShotSample(t=t / 10, shake=0.05)
+                                                   for t in range(40)])])
+    stabilize_clips(steady, clips, [(0.0, 4.0)], plan, calm, STYLE.shots, STYLE.stabilize,
+                    tmp_path)
+    assert (steady.clips[0].shake, steady.clips[0].stabilize) == (0.05, "")
+    assert not (tmp_path / "stab").exists()
+
+
+def test_used_shake_counts_only_planned_seconds() -> None:
+    plan = EditPlan(segments=[Segment(start=1.0, end=2.0, kind="scene")], captions=[])
+    samples = [ShotSample(t=t / 10, shake=5.0 if t < 10 else 1.0) for t in range(30)]
+    assert used_shake(samples, plan, 0.0, 3.0) == pytest.approx(1.0)
+    assert used_shake(samples, plan, 3.0, 6.0) is None

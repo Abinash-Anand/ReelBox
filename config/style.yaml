@@ -140,6 +140,17 @@ grade:
   lut_strength: 1.0   # 0..1: mix the LUT with the ungraded picture
   grain: 0            # film grain on luma, new every frame; x264 wipes out less than 4, 4 subtle, 6 visible (costs bitrate); 0 = off
 
+# Shaky scenery is steadied (vid.stab, two passes): only centre-crop clips the plan uses, never
+# face-tracked ones. The frame stage measures shake and saves the camera motion in jobs/<id>/stab/.
+stabilize:
+  enabled: true
+  shake_threshold: 0.3  # mean shake over the used part; steady scenery 0.02-0.11, handheld walk 0.95
+  shakiness: 5          # vidstabdetect 1-10: how shaky the footage is
+  accuracy: 15          # vidstabdetect 1-15
+  smoothing: 15         # frames each side the camera path is averaged (15 = 1 s at 30 fps)
+  optzoom: 1            # 1: one fixed zoom hides the moving borders; 0: none (black edges)
+  interpol: bicubic
+
 # How scenery is judged (plan stage, saved as shots.json). GWDG's vision model rates each clip
 # 0-10 and describes it (the story model reads the descriptions); camera shake is measured
 # here, so a speechless clip keeps its steadiest stretch. Weaker clips shorten first.

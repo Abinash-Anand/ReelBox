@@ -582,6 +582,38 @@ def test_grain_survives_the_final_encode(red_then_blue: Path, tmp_path: Path) ->
     assert np.abs(grain[0] - grain[1]).mean() > 0.4  # a new pattern every frame (0.9 here)
 
 
+def test_steadied_clip_shakes_less(shaky_clip: Path, tmp_path: Path) -> None:
+    from reelbox.shots import camera_shake
+
+    plan = EditPlan(segments=[Segment(start=0.5, end=3.5, kind="scene")], captions=[],
+                    hook=Segment(start=0.5, end=3.5))
+
+    def shake(name: str, steady: bool) -> float:
+        job = tmp_path / name
+        framing = Framing(source_width=640, source_height=360,
+                          crop=CropBox(x=218, y=0, width=202, height=360))
+        if steady:
+            framing.stabilize = "stab/clip_0.trf"
+            media.stab_detect(shaky_clip, job / framing.stabilize, STYLE.stabilize)
+        out = Path(render(job, shaky_clip, plan, framing, FAST, tmp_path / f"{name}.mp4",
+                          preview=True).output.path)
+        frames = media.gray_frames(out, 0.3, 2.4, 10, 192)
+        return float(np.mean(camera_shake(frames)))
+
+    raw, steadied = shake("raw", False), shake("steady", True)
+    assert steadied < raw / 3, (raw, steadied)
+
+
+def test_missing_motion_file_asks_to_rerun_the_frame_stage(
+    shaky_clip: Path, tmp_path: Path
+) -> None:
+    framing = Framing(source_width=640, source_height=360,
+                      crop=CropBox(x=218, y=0, width=202, height=360), stabilize="stab/gone.trf")
+    plan = EditPlan(segments=[Segment(start=0.5, end=3.5, kind="scene")], captions=[])
+    with pytest.raises(StageError, match="--from frame"):
+        render(tmp_path / "j", shaky_clip, plan, framing, FAST, tmp_path / "o.mp4", preview=True)
+
+
 def test_accents_and_callouts_are_written_to_the_captions(tmp_path: Path) -> None:
     style = load_style(mood="crisp")
     style.graphics.accents_per_min = 4

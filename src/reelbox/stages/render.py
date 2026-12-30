@@ -616,6 +616,17 @@ def _clips(
     return clips, framings
 
 
+def steady_filter(framing: Framing, job_dir: Path, style: Style) -> str:
+    """vid.stab's transform for a clip the frame stage chose to steady ("" otherwise)."""
+    if not framing.stabilize:
+        return ""
+    trf = job_dir / framing.stabilize
+    if not trf.is_file():
+        raise StageError(f"The camera-motion file {framing.stabilize} is missing.",
+                         "Run: reelbox rerun <job> --from frame")
+    return media.stabilize_filter(trf, style.stabilize)
+
+
 def render(
     job_dir: Path,
     source: Path | list[SourceClip],
@@ -686,6 +697,7 @@ def render(
             transition=XFADE[kinds.get(starts[n], "crossfade")],
             speed=speeds.pop(),
             tonemap=media.tonemap_filter(clip.media.hdr, style.color),
+            stabilize=steady_filter(clip_framing, job_dir, style),
         ))
         speech_pieces.append(any(s.kind == "speech" for s in piece_segments))
     if preview:

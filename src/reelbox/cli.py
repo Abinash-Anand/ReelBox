@@ -240,6 +240,9 @@ def _stage_frame(job: Job, ctx: StageContext) -> list[str]:
         job.sources, clip_bounds(job.sources), edit, ctx.style.framing, ctx.style.safe_zone,
         make_face_detector(ctx.style), ctx.style.motion,
     )
+    frame.stabilize_clips(framing, job.sources, clip_bounds(job.sources), edit,
+                          _optional(folder, shots.SHOTS_FILE, Shots), ctx.style.shots,
+                          ctx.style.stabilize, folder)
     save_artifact(folder, frame.FRAMING_FILE, framing)
     return warnings
 

@@ -135,6 +135,23 @@ def sdr_and_pq(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
 
 
 @pytest.fixture(scope="session")
+def shaky_clip(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """4 s of a still test pattern seen through a wobbling 640x360 window: a shaky hand."""
+    path = tmp_path_factory.mktemp("shaky") / "shaky.mp4"
+    wobble = ("crop=640:360:x='80+8*sin(n*1.3)+5*sin(n*2.9)'"
+              ":y='45+5*sin(n*1.7)+3*cos(n*3.1)'")
+    subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-y",
+         "-f", "lavfi", "-i", "testsrc2=size=800x450:rate=30:duration=4",
+         "-f", "lavfi", "-i", "sine=frequency=500:duration=4",
+         "-vf", f"trim=end_frame=1,loop=loop=-1:size=1,setpts=N/30/TB,{wobble},format=yuv420p",
+         "-t", "4", "-c:v", "libx264", "-c:a", "aac", "-shortest", str(path)],
+        check=True,
+    )
+    return path
+
+
+@pytest.fixture(scope="session")
 def red_then_blue(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """6 s clip: red for 3 s, then blue for 3 s, with a tone. To check segment order."""
     path = tmp_path_factory.mktemp("order") / "red_blue.mp4"

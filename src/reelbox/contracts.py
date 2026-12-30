@@ -496,6 +496,21 @@ class GradeStyle(BaseModel):
     grain: float = Field(default=0.0, ge=0.0, le=20.0)  # temporal luma grain; 3 = subtle
 
 
+class StabilizeStyle(BaseModel):
+    """Shaky scenery is steadied with vid.stab (SPEC 32): only used centre-crop clips, never
+    face-tracked ones (steadying a selfie makes the face swim)."""
+
+    enabled: bool = True
+    # mean shake (ShotSample units) over the used part above which a clip is steadied; steady
+    # scenery measured 0.02-0.11, a handheld walk 0.95, walking with a phone 3-8
+    shake_threshold: float = Field(default=0.3, ge=0)
+    shakiness: int = Field(default=5, ge=1, le=10)  # vidstabdetect: how shaky the video is
+    accuracy: int = Field(default=15, ge=1, le=15)
+    smoothing: int = Field(default=15, ge=0)  # frames each side the camera path is averaged
+    optzoom: Literal[0, 1, 2] = 1  # 1: one fixed zoom that hides the moving borders
+    interpol: Literal["no", "linear", "bilinear", "bicubic"] = "bicubic"
+
+
 class ShotStyle(BaseModel):
     """How scenery is judged: GWDG rates and describes each clip; shake is measured here."""
 
@@ -546,6 +561,7 @@ class Style(BaseModel):
     grade: GradeStyle = Field(default_factory=GradeStyle)
     color: ColorStyle = Field(default_factory=ColorStyle)
     shots: ShotStyle = Field(default_factory=ShotStyle)
+    stabilize: StabilizeStyle = Field(default_factory=StabilizeStyle)
     broll: BrollStyle = Field(default_factory=BrollStyle)
     post: PostStyle = Field(default_factory=PostStyle)
     proofread: ProofreadStyle = Field(default_factory=ProofreadStyle)
@@ -739,6 +755,8 @@ class Framing(BaseModel):
     base_scale: float = Field(default=1.0, ge=1)
     zooms: list[Zoom] = Field(default_factory=list)
     drifts: list[Drift] = Field(default_factory=list)
+    shake: float | None = None  # mean camera shake over the used part (centre crops)
+    stabilize: str = ""  # vid.stab motion file, relative to the job folder; "" = as shot
 
 
 class JobFraming(BaseModel):
