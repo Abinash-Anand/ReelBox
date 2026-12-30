@@ -1,6 +1,6 @@
 # Feature: Visual Edit Director (upgrade Phase 2)
 
-Status: building
+Status: built (2026-12-31; real check: market Reel, all hard checks pass, metrics as pass 8)
 Spec link: `docs/SPEC.md`, acceptance items 34–37
 
 ## Goal
