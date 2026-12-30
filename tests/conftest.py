@@ -30,6 +30,18 @@ def _make_clip(path: Path, seconds: float, audio: bool, freq: int = 440) -> Path
     return path
 
 
+@pytest.fixture(autouse=True)
+def ffmpeg_compositor(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fast tests render with ffmpeg whatever style.yaml says (no Node, no browser); tests
+    marked remotion or compositor use the style's choice."""
+    if request.node.get_closest_marker("remotion") or request.node.get_closest_marker(
+            "compositor"):
+        return
+    from reelbox.stages import render
+
+    monkeypatch.setattr(render, "chosen_compositor", lambda style: "ffmpeg")
+
+
 @pytest.fixture(scope="session")
 def clips(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     if shutil.which("ffmpeg") is None:

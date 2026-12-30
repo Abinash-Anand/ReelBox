@@ -13,7 +13,7 @@ type Look2 = { opacity: number; transform: string; blur: number; brightness: num
 const NONE: Look2 = { opacity: 1, transform: "", blur: 0, brightness: 1 };
 
 /** How a piece looks entering (t: 0 -> 1 over its overlap). */
-const entering = (kind: TransitionKind, t: number, width: number): Look2 => {
+const entering = (kind: TransitionKind, t: number, width: number, look: Look): Look2 => {
   const e = bezier(SMOOTH)(t);
   switch (kind) {
     case "crossfade":
@@ -21,32 +21,33 @@ const entering = (kind: TransitionKind, t: number, width: number): Look2 => {
     case "dip":  // rises from black in the second half
       return { ...NONE, opacity: t < 0.5 ? 0 : 1, brightness: clamp01((t - 0.5) * 2) };
     case "zoom":  // scale-fade
-      return { ...NONE, opacity: e, transform: `scale(${1.15 - 0.15 * e})` };
+      return { ...NONE, opacity: e,
+               transform: `scale(${look.scale_fade_from - (look.scale_fade_from - 1) * e})` };
     case "whip": {  // whip-pan: slides in from the right with a horizontal smear
       const w = bezier(WHIP)(t);
       return { ...NONE, transform: `translateX(${(1 - w) * width}px)`,
-               blur: 60 * Math.sin(Math.PI * t) };
+               blur: look.whip_blur_px * Math.sin(Math.PI * t) };
     }
     case "blur":  // directional blur
       return { ...NONE, opacity: e, transform: `translateX(${(1 - e) * 0.08 * width}px)`,
-               blur: 40 * (1 - e) };
+               blur: look.blur_px * (1 - e) };
     default:
       return NONE;
   }
 };
 
 /** How a piece looks while the next one enters (t: 0 -> 1 over the next one's overlap). */
-const leaving = (kind: TransitionKind, t: number, width: number): Look2 => {
+const leaving = (kind: TransitionKind, t: number, width: number, look: Look): Look2 => {
   switch (kind) {
     case "dip":  // goes to black in the first half
       return { ...NONE, brightness: 1 - clamp01(t * 2) };
     case "whip": {
       const w = bezier(WHIP)(t);
       return { ...NONE, transform: `translateX(${-w * width}px)`,
-               blur: 60 * Math.sin(Math.PI * t) };
+               blur: look.whip_blur_px * Math.sin(Math.PI * t) };
     }
     case "blur":
-      return { ...NONE, blur: 40 * bezier(SMOOTH)(t) };
+      return { ...NONE, blur: look.blur_px * bezier(SMOOTH)(t) };
     default:  // crossfade, zoom: the next piece covers this one
       return NONE;
   }
@@ -74,10 +75,10 @@ export const PlateView: React.FC<{
 
   let state = NONE;
   if (plate.overlap > 0 && frame < plate.overlap) {
-    state = entering(plate.transition, clamp01(frame / plate.overlap), width);
+    state = entering(plate.transition, clamp01(frame / plate.overlap), width, look);
   } else if (next && next.overlap > 0 && frame >= plate.frames - next.overlap) {
     state = leaving(next.transition, clamp01((frame - (plate.frames - next.overlap)) / next.overlap),
-                    width);
+                    width, look);
   }
   const filterId = `hblur${index}`;
   const filters = [

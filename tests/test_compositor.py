@@ -94,6 +94,7 @@ def test_caption_props_light_each_word_when_it_is_spoken() -> None:
     assert [w.accent for w in cap.lines[0]] == [False, True]
 
 
+@pytest.mark.compositor
 def test_missing_node_falls_back_to_ffmpeg_with_a_warning(
     clips: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -163,3 +164,25 @@ def test_typescript_compiles() -> None:
     done = subprocess.run([npx, "--no-install", "tsc", "--noEmit"], cwd=compositor.ROOT,
                           capture_output=True, text=True, timeout=300, check=False)
     assert done.returncode == 0, done.stdout[-2000:]
+
+
+def test_font_sizes_match_libass() -> None:
+    """libass sizes text by winAscent + winDescent (Montserrat: 1.562 em), a browser by the
+    em: the compositor scales sizes so text matches the ffmpeg path."""
+    k = render.libass_scale(render.font_path(STYLE))
+    assert k == pytest.approx(1000 / 1562, abs=1e-3)
+    assert render.libass_scale(Path("no-such-font.ttf")) == 1.0
+
+
+@pytest.mark.remotion
+@needs_node
+def test_remotion_preview_is_small_and_quick(
+    clips: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fakes(monkeypatch)
+    assert _run(tmp_path, "run", "--preview", str(clips["ok"])) == 0  # style.yaml: remotion
+    [job] = list_jobs(tmp_path / "jobs")
+    assert not any("Remotion" in w for w in job.warnings), job.warnings
+    assert job.output is not None and job.output.kind == "preview"
+    assert (job.output.width, job.output.height) == (STYLE.render.preview.width,
+                                                     STYLE.render.preview.height)

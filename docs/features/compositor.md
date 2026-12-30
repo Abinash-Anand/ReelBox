@@ -1,6 +1,6 @@
 # Remotion compositor (Phase 3)
 
-Status: building
+Status: built (2026-12-31; default `render.compositor: remotion`; real check: market Reel, all hard checks pass, metrics as the ffmpeg path)
 
 ## Goal
 Replace libass + zoompan for the look of the Reel with a Remotion (React + TypeScript)
@@ -17,10 +17,11 @@ the audio chain and two-pass loudnorm, and the final encode.
 | Composition: camera, transitions, captions, cues, title, progress bar, vignette | Remotion (`compositor/src`) | `compositor/video.mp4` (h264, CRF 10, bt709) |
 | Final encode + mastered audio (two-pass loudnorm, -14 LUFS / -1 dBTP speech) | ffmpeg (`media.finish_reel`) | the Reel |
 
-`render.compositor: ffmpeg | remotion` in style.yaml picks the path. `remotion` falls back
+`render.compositor: ffmpeg | remotion` in style.yaml picks the path (default `remotion`). `remotion` falls back
 to the ffmpeg path with a warning when Node, `compositor/node_modules` or the Remotion
-render fails, so a Reel is always made. Tests run the ffmpeg path, except the Remotion tests
-(marked `remotion`, skipped without node_modules).
+render fails, so a Reel is always made. The fast tests pin the ffmpeg path (`render.chosen_compositor`, tests/conftest.py); tests
+marked `remotion` render with Node (skipped without node_modules) and `compositor` ones use
+the style's choice with Node faked.
 
 ## Camera
 Python samples the zoom-1 crop box per output frame (the face path, as `crop_commands`
@@ -41,7 +42,9 @@ piece animates over the overlap:
 
 ## Captions (kinetic)
 `layout_captions` still wraps and sizes the lines (the same font, measured with PIL), so the
-text fits the safe zone. Remotion draws each caption bottom-centred at the safe zone's
+text fits the safe zone. Font sizes are scaled by `unitsPerEm / (winAscent + winDescent)`
+(`render.libass_scale`, 0.64 for Montserrat Bold): libass sizes text by the font's Windows
+metrics, a browser by the em, and the style's sizes were tuned on libass. Remotion draws each caption bottom-centred at the safe zone's
 bottom. The spoken word is lit in the highlight colour, and a spring scales it
 (`captions.active_scale`). Each caption enters with a spring rise. Accent words keep the
 accent colour. A dark gradient scrim (`compositor.scrim_opacity`, `scrim_height`) sits

@@ -13,7 +13,8 @@ const placeholder: ReelProps = {
   look: {
     punch_ease: [0.33, 0, 0.2, 1], drift_ease: [0.45, 0, 0.55, 1], active_scale: 1.12,
     caption_rise_px: 24, scrim_opacity: 0.55, scrim_height: 0.34, progress_bar: true,
-    progress_px: 6, card_slide_px: 160, plate_crf: 12, video_crf: 10, concurrency: null,
+    progress_px: 6, card_slide_px: 160, pop_from: 0.55, whip_blur_px: 60, blur_px: 40,
+    scale_fade_from: 1.15, plate_crf: 12, video_crf: 10, concurrency: null,
     timeout_s: 3600,
   },
   pop_font_size: 120, pop_y: 650, card_font_size: 72, card_box_color: "#111111",

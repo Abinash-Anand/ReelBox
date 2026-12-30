@@ -29,7 +29,7 @@ const KeywordPop: React.FC<{ o: Overlay; p: ReelProps }> = ({ o, p }) => {
       color: p.accent_color, whiteSpace: "nowrap",
       opacity: Math.min(interpolate(local, [0, 3], [0, 1], { extrapolateRight: "clamp" }),
                         fadeOut(frame, o.start, o.end)),
-      transform: `scale(${0.55 + 0.45 * grow})`,
+      transform: `scale(${p.look.pop_from + (1 - p.look.pop_from) * grow})`,
       ...textEdge(p.outline_px, p.outline_color, p.shadow_px),
     }}>
       {o.text}

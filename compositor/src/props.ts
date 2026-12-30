@@ -14,6 +14,10 @@ export type Look = {
   progress_bar: boolean;
   progress_px: number;
   card_slide_px: number;
+  pop_from: number;
+  whip_blur_px: number;
+  blur_px: number;
+  scale_fade_from: number;
   plate_crf: number;
   video_crf: number;
   concurrency: number | null;

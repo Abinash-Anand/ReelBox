@@ -601,6 +601,10 @@ class CompositorStyle(BaseModel):
     progress_bar: bool = True
     progress_px: int = Field(default=6, ge=1)
     card_slide_px: int = Field(default=160, ge=0)  # stat cards slide in from the left
+    pop_from: float = Field(default=0.55, gt=0, le=1)  # keyword pops spring from this scale
+    whip_blur_px: float = Field(default=60, ge=0)  # whip-pan smear at its fastest
+    blur_px: float = Field(default=40, ge=0)  # directional-blur transition at its start
+    scale_fade_from: float = Field(default=1.15, ge=1)  # zoom transition starts this big
     plate_crf: int = Field(default=12, ge=0, le=30)  # ffmpeg plates (x264, kept for reruns)
     video_crf: int = Field(default=10, ge=1, le=30)  # Remotion's output, re-encoded after
     concurrency: int | None = Field(default=None, ge=1)  # Remotion browser tabs; None: its own

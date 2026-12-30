@@ -6,6 +6,7 @@ The only stage that maps source time to output time.
 from __future__ import annotations
 
 import shutil
+import struct
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import cache
@@ -710,6 +711,11 @@ def steady_filter(framing: Framing, job_dir: Path, style: Style) -> str:
     return media.stabilize_filter(trf, style.stabilize)
 
 
+def chosen_compositor(style: Style) -> str:
+    """render.compositor (the fast tests pin it to ffmpeg: tests/conftest.py)."""
+    return style.render.compositor
+
+
 COMPOSE_DIR = "compositor"  # in the job folder: plates, b-roll plates, font, props.json
 PROPS_FILE = "props.json"
 COMPOSED_FILE = "video.mp4"
@@ -778,8 +784,27 @@ def plate_layout(framing: Framing, segments: list[Segment], fps: float, out_heig
     return PlateLayout((x0, y0, x1 - x0, y1 - y0), (pw, ph), track, (bw * fx, bh * fy), moves)
 
 
+def libass_scale(font: Path) -> float:
+    """CSS font size per ASS font size for this font. libass (like VSFilter) makes the
+    font's winAscent + winDescent equal \\fs, a browser makes the em equal font-size, so
+    the compositor scales sizes by unitsPerEm / (winAscent + winDescent) to draw text the
+    size the style was tuned at. 1.0 when the tables can't be read."""
+    try:
+        data = font.read_bytes()
+        count = struct.unpack(">H", data[4:6])[0]
+        tables = {data[12 + 16 * i:16 + 16 * i]:
+                  struct.unpack(">I", data[20 + 16 * i:24 + 16 * i])[0] for i in range(count)}
+        upem = struct.unpack(">H", data[tables[b"head"] + 18:tables[b"head"] + 20])[0]
+        os2 = tables[b"OS/2"]
+        win_ascent, win_descent = struct.unpack(">HH", data[os2 + 74:os2 + 78])
+        return upem / (win_ascent + win_descent) if win_ascent + win_descent > 0 else 1.0
+    except (OSError, KeyError, struct.error):
+        return 1.0
+
+
 def caption_props(layouts: list[CaptionLayout], word_times: dict[int, list[float]],
-                  accents: list[Accent], fps: float) -> list[CaptionProps]:
+                  accents: list[Accent], fps: float, size_scale: float = 1.0
+                  ) -> list[CaptionProps]:
     by_chunk = {a.chunk: a for a in accents}
     out = []
     for lay in layouts:
@@ -798,7 +823,8 @@ def caption_props(layouts: list[CaptionLayout], word_times: dict[int, list[float
                     accent=accent is not None and accent.line == li and accent.word == wi))
                 n += 1
             lines.append(words)
-        out.append(CaptionProps(start=start, end=end, lines=lines, font_size=lay.font_size,
+        out.append(CaptionProps(start=start, end=end, lines=lines,
+                                font_size=max(1, round(lay.font_size * size_scale)),
                                 pop=lay.pop))
     return out
 
@@ -807,15 +833,17 @@ def compositor_props(
     *, plates: list[PlateProps], layouts: list[CaptionLayout],
     word_times: dict[int, list[float]], accents: list[Accent], overlays: list[CueEvent],
     broll: list[BrollProps], title: TitleLayout | None, style: Style, fps: float,
-    font_src: str,
+    font_src: str, size_scale: float = 1.0,
 ) -> CompositorProps:
-    """Everything the Remotion composition draws, in frames and canvas pixels."""
+    """Everything the Remotion composition draws, in frames and canvas pixels. Font sizes
+    are the style's (ASS) sizes times `size_scale` (libass_scale)."""
     cap, gfx, cues = style.captions, style.graphics, style.cues
+    k = size_scale
     zone = safe_box(style.safe_zone)
     title_props = None
     if title is not None:
         title_props = TitleProps(
-            lines=title.lines, font_size=title.font_size, top=title.box.top,
+            lines=title.lines, font_size=max(1, round(title.font_size * k)), top=title.box.top,
             end=max(1, round(title.end * fps)), fade_in=round(gfx.title_in_ms / 1000 * fps),
             fade_out=round(gfx.title_out_ms / 1000 * fps),
             outline_px=cap.outline_px if gfx.title_outline_px is None else gfx.title_outline_px,
@@ -828,13 +856,13 @@ def compositor_props(
         highlight_color=cap.highlight_color, highlight=cap.highlight,
         accent_color=gfx.accent_color, outline_color=cap.outline_color,
         outline_px=cap.outline_px, shadow_px=cap.shadow_px, line_spacing=cap.line_spacing,
-        captions_reserve=cap.max_lines * cap.font_size * cap.line_spacing + 40,
-        look=style.compositor, pop_font_size=cues.pop_font_size,
+        captions_reserve=cap.max_lines * cap.font_size * k * cap.line_spacing + 40,
+        look=style.compositor, pop_font_size=max(1, round(cues.pop_font_size * k)),
         pop_y=zone.top + (zone.bottom - zone.top) * cues.pop_y,
-        card_font_size=cues.card_font_size, card_box_color=cues.card_box_color,
+        card_font_size=max(1, round(cues.card_font_size * k)), card_box_color=cues.card_box_color,
         card_box_opacity=cues.card_box_opacity,
         vignette=style.grade.vignette if style.grade.enabled else 0.0,
-        plates=plates, captions=caption_props(layouts, word_times, accents, fps),
+        plates=plates, captions=caption_props(layouts, word_times, accents, fps, k),
         overlays=[OverlayProps(kind=o.kind, start=round(o.start * fps),  # type: ignore[arg-type]
                                end=max(round(o.end * fps), round(o.start * fps) + 1),
                                text=o.text) for o in overlays],
@@ -887,7 +915,8 @@ def _compose(
     shutil.copy2(font, work / font.name)
     props = compositor_props(plates=plates, layouts=layouts, word_times=word_times,
                              accents=accents, overlays=overlays, broll=broll, title=title,
-                             style=style, fps=fps, font_src=font.name)
+                             style=style, fps=fps, font_src=font.name,
+                             size_scale=libass_scale(font))
     props_file = work / PROPS_FILE
     props_file.write_text(props.model_dump_json(indent=1), encoding="utf-8")
     return compositor.render_video(
@@ -1014,7 +1043,7 @@ def render(
 
     encoder = media.video_encoder(style.render.encoder)
     composed: Path | None = None
-    if style.render.compositor == "remotion":
+    if chosen_compositor(style) == "remotion":
         try:
             composed = _compose(
                 job_dir=job_dir, pieces=pieces, piece_parts=pieces_of(segments, bounds),

@@ -38,6 +38,10 @@ reelbox watch <folder>: watch.FolderWatcher hands out each settled video -> cli.
    v  src/reelbox/stages/render.py :: render()              (M3, M5 built; writes captions.ass; one input per in-order run)
    |     per piece: vidstabtransform -> fps/select -> crop -> zoompan -> scale (+ HDR tone map | bt709 limited)
    |     whole Reel: b-roll overlays -> grade (LUT | eq, sharpen, vignette, grain) -> captions -> setparams bt709
+   |   render.compositor: remotion (SPEC 38; any failure -> the ffmpeg path above + warning):
+   |     per piece: media.render_plate (vid.stab, select/slow-mo/speed ramp, crop to camera area, tone map, grade) -> compositor/plate_<n>.mp4
+   |     render.compositor_props -> compositor/props.json (CompositorProps) -> compositor.render_video (npx remotion render, compositor/src)
+   |     -> compositor/video.mp4 -> media.finish_reel (final encode + two-pass loudnorm audio)
 [out/<name>_v<n>.mp4 | jobs/<id>/preview.mp4]
    |
    v  src/reelbox/stages/post.py :: make_post()            (Phase 15; final Reels only; GWDG vision picks the cover, GWDG writes the text)
@@ -53,14 +57,15 @@ reelbox watch <folder>: watch.FolderWatcher hands out each settled video -> cli.
 | `crop_at`, `face_at`, `zoom_at` (crop box at a source time) | `src/reelbox/geometry.py` | `tests/test_geometry.py` |
 | `load_style`, `available_moods` (reads `config/style.yaml`, merges a mood from `config/presets/`, checked against the `Style` schema; resolves `grade.lut`); `tools/bake_lut.py` bakes moods into `config/luts/` | `src/reelbox/config.py` | `tests/test_contracts.py` |
 | `create_job`, `check_input`, `hdr_warnings`, `IngestResult` | `src/reelbox/stages/ingest.py` | `tests/test_ingest.py` |
-| `probe` (colour tags, `MediaInfo.hdr`), `extract_audio`, `load_pcm16`, `sample_frames`, `render_reel`, `measure_loudness`, `tonemap_filter`, `grade_filter`, `bake_grade_lut`, `stab_detect`, `stabilize_filter` (only ffmpeg/ffprobe caller) | `src/reelbox/media.py` | `tests/test_media.py` |
+| `probe` (colour tags, `MediaInfo.hdr`), `extract_audio`, `load_pcm16`, `sample_frames`, `render_reel`, `measure_loudness`, `tonemap_filter`, `grade_filter`, `bake_grade_lut`, `stab_detect`, `stabilize_filter`, `render_plate`, `ramp_for`, `render_broll_plate`, `finish_reel` (only ffmpeg/ffprobe caller) | `src/reelbox/media.py` | `tests/test_media.py` |
 | `save_job`, `load_job`, `list_jobs`, `jobs_for_hash`, `save_artifact`, `load_artifact` | `src/reelbox/store.py` | via `tests/test_ingest.py`, `tests/test_cli.py` |
 | `transcribe`, `Transcriber`, `FasterWhisperBackend`, `clean_words`, `merge_echoes` | `src/reelbox/stages/transcribe.py` | `tests/test_transcribe.py` (`-m slow`: real Whisper) |
 | `plan_edit`, `plan_story`, `split_sentences`, `story_prompt`, `highlight_windows`, `plan_blocks`, `arc_prompt`, `read_arc`, `source_arc`, `arrange`, `PickError`, `build_segments`, `build_captions`, `find_fillers`, `wrap` | `src/reelbox/stages/plan.py` | `tests/test_plan.py` |
 | `measure_shots`, `camera_shake`, `best_start`, `looks_by_clip`, `clip_notes` | `src/reelbox/shots.py` | `tests/test_shots.py` |
 | `plan_broll`, `broll_files`, `describe`, `read_matches`, `place`, `kept_sentences` | `src/reelbox/broll.py` | `tests/test_broll.py` |
 | `plan_framing`, `group_framing`, `stabilize_clips`, `used_shake`, `FaceDetector`, `YuNetDetector`, `smooth_path`, `lift_scale`, `center_crop` | `src/reelbox/stages/frame.py` | `tests/test_frame.py` (`-m slow`: real YuNet) |
-| `render`, `layout_captions`, `write_ass`, `snap_segments`, `crop_commands`, `zoom_expression`, `steady_filter` | `src/reelbox/stages/render.py` | `tests/test_render.py` |
+| `render`, `layout_captions`, `write_ass`, `cue_events`, `snap_segments`, `crop_commands`, `zoom_expression`, `steady_filter`, `plate_layout`, `camera_moves`, `caption_props`, `compositor_props` | `src/reelbox/stages/render.py` | `tests/test_render.py`, `tests/test_compositor.py` |
+| `render_video`, `missing`, `CompositorError` (starts Node; Remotion project in `compositor/`) | `src/reelbox/compositor.py` | `tests/test_compositor.py` (`-m remotion`) |
 | `LLMClient`, `LLMError`, `extract_json` (GWDG, OpenAI-compatible; stdlib HTTP) | `src/reelbox/llm.py` | `tests/test_llm.py` |
 | `plan_cues`, `plan_zooms`, `zooms_of`, `rule_pops`, `rule_cards`, `cue_prompt`, `read_cue_answer`, `kept_words` | `src/reelbox/cues.py` | `tests/test_cues.py` |
 | `make_post`, `cover_times`, `cover_frames`, `pick_cover`, `write_text`, `clean_hashtags` | `src/reelbox/stages/post.py` | `tests/test_post.py` |

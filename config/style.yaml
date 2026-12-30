@@ -151,6 +151,26 @@ grade:
 # Motion-graphic cues the plan stage adds (edit_plan.json "cues"). Zoom punches come from
 # motion: above. Keyword pops (one big word of a key point) and stat cards (a spoken number
 # with its unit) are drawn in the safe zone; GWDG picks them when it can, else the rules.
+# The Remotion compositor's look (render.compositor: remotion).
+compositor:
+  punch_ease: [0.33, 0.0, 0.2, 1.0]   # cubic-bezier of zoom punches in and out
+  drift_ease: [0.45, 0.0, 0.55, 1.0]  # cubic-bezier of Ken Burns drifts over scenes
+  active_scale: 1.12      # the spoken word springs to this size
+  caption_rise_px: 24     # each caption springs up this far into place
+  scrim_opacity: 0.55     # dark gradient behind captions (0 = none)
+  scrim_height: 0.34      # share of the frame, from the bottom
+  progress_bar: true      # thin accent bar at the top of the safe zone
+  progress_px: 6
+  card_slide_px: 160      # stat cards slide in from the left
+  pop_from: 0.55          # keyword pops spring from this scale
+  whip_blur_px: 60        # whip-pan transition: horizontal smear at its fastest
+  blur_px: 40             # directional-blur transition: smear at its start
+  scale_fade_from: 1.15   # scale-fade (zoom) transition starts this big
+  plate_crf: 12           # quality of the ffmpeg plates
+  video_crf: 10           # quality of Remotion's output (re-encoded with the final settings)
+  concurrency: null       # Remotion browser tabs; null = its own choice
+  timeout_s: 3600
+
 cues:
   enabled: true
   llm: true
@@ -250,6 +270,10 @@ render:
   final:   {preset: medium, scale_flags: lanczos}
   preview: {width: 540, height: 960, crf: 30, preset: ultrafast, scale_flags: fast_bilinear}
   preview_max_fps: 30      # previews stay quick to make
+  # Who draws the Reel: ffmpeg (libass captions, zoompan) or remotion (compositor/: eased camera,
+  # kinetic captions, animated overlays, transitions; needs Node + `npm install` in compositor/,
+  # falls back to ffmpeg with a warning).
+  compositor: remotion
   encoder: auto            # auto (NVIDIA NVENC when it works, else CPU), cpu or nvenc
   nvenc_preset: p5         # NVENC speed/quality: p1 fastest ... p7 best
   audio_bitrate: 320k      # AAC overshoots peaks less at higher bitrates (MEMO)

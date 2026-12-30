@@ -162,6 +162,12 @@
      "title": "Active Scale",
      "type": "number"
     },
+    "blur_px": {
+     "default": 40,
+     "minimum": 0,
+     "title": "Blur Px",
+     "type": "number"
+    },
     "caption_rise_px": {
      "default": 24,
      "minimum": 0,
@@ -220,6 +226,13 @@
      "title": "Plate Crf",
      "type": "integer"
     },
+    "pop_from": {
+     "default": 0.55,
+     "exclusiveMinimum": 0,
+     "maximum": 1,
+     "title": "Pop From",
+     "type": "number"
+    },
     "progress_bar": {
      "default": true,
      "title": "Progress Bar",
@@ -257,6 +270,12 @@
      "title": "Punch Ease",
      "type": "array"
     },
+    "scale_fade_from": {
+     "default": 1.15,
+     "minimum": 1,
+     "title": "Scale Fade From",
+     "type": "number"
+    },
     "scrim_height": {
      "default": 0.34,
      "exclusiveMinimum": 0,
@@ -283,6 +302,12 @@
      "minimum": 1,
      "title": "Video Crf",
      "type": "integer"
+    },
+    "whip_blur_px": {
+     "default": 60,
+     "minimum": 0,
+     "title": "Whip Blur Px",
+     "type": "number"
     }
    },
    "title": "CompositorStyle",
