@@ -169,6 +169,8 @@ proofread:
   transcription_model: whisper-large-v3
   max_audio_s: 600
   min_similarity: 0.4         # off the word list: the second opinion must have heard the fix, and it must look alike
+  unheard_max_probability: 0.6  # a sentence Whisper is this unsure of (mean word probability)...
+  unheard_max_share: 0.25       # ...and the second opinion heard less of is noise: left out (crowd at a market)
 
 # Hook and story selection (sends the transcript text). GWDG may also get video, frames and audio: SPEC, GWDG first.
 llm:

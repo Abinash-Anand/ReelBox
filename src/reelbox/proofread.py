@@ -5,6 +5,9 @@ The model sees the numbered words, the creator's word list and, as a second opin
 GWDG's own Whisper heard. A fix is kept only when the new word is on the word list, or the
 second recognizer heard that word too and it looks like the word it replaces: two sources
 must agree, so the model can't rewrite what was said.
+
+Before that, a sentence Whisper was unsure of that the second recognizer didn't hear is left
+out: crowd and wind noise that Whisper turned into words.
 """
 
 from __future__ import annotations
@@ -14,7 +17,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from reelbox.contracts import ProofreadStyle, Transcript
+from reelbox.contracts import ProofreadStyle, Transcript, Word
 from reelbox.llm import Asker, LLMError, Transcriber, ask_cached, transcribe_cached
 
 ANSWER_NAME = "proofread"
@@ -66,8 +69,42 @@ def _core(text: str) -> tuple[str, str, str]:
     return match.group(1), match.group(2), match.group(3)
 
 
+def _key(word: str) -> str:
+    return _core(word.replace("’", "'"))[1].casefold()
+
+
 def heard_words(text: str | None) -> set[str]:
-    return {_core(w)[1].casefold() for w in (text or "").split()} - {""}
+    return {_key(w) for w in (text or "").split()} - {""}
+
+
+def _sentences(words: list[Word]) -> list[list[int]]:
+    """Word indices per sentence: a sentence ends at a word ending in . ! or ?."""
+    out: list[list[int]] = [[]]
+    for i, word in enumerate(words):
+        out[-1].append(i)
+        if word.text.rstrip("\"')”").endswith((".", "!", "?")):
+            out.append([])
+    return [s for s in out if s]
+
+
+def drop_unheard(words: list[Word], heard: set[str], max_probability: float,
+                 max_share: float) -> tuple[list[Word], list[str]]:
+    """The words without sentences that look like noise turned into words: Whisper was unsure
+    (mean probability under max_probability) and the second opinion heard under max_share of
+    them. Also the left-out sentences, as text. max_probability 0 = keep everything."""
+    if max_probability <= 0:
+        return words, []
+    kept: list[Word] = []
+    left_out: list[str] = []
+    for sentence in _sentences(words):
+        part = [words[i] for i in sentence]
+        mean = sum(w.probability for w in part) / len(part)
+        share = sum(_key(w.text) in heard for w in part) / len(part)
+        if mean < max_probability and share < max_share:
+            left_out.append(" ".join(w.text for w in part))
+        else:
+            kept.extend(part)
+    return kept, left_out
 
 
 def accept(old: str, new: str, terms: list[str], heard: set[str],
@@ -105,6 +142,15 @@ def proofread(
                                        style.transcription_model, refresh)
         except LLMError as err:
             warnings.append(f"No second opinion for the captions: {err}")
+    if second is not None:
+        kept, unheard = drop_unheard(list(transcript.words), heard_words(second),
+                                     style.unheard_max_probability, style.unheard_max_share)
+        if unheard:
+            transcript = transcript.model_copy(update={"words": kept, "unheard": unheard})
+            warnings.append("Left out words only Whisper heard, likely noise: "
+                            + " / ".join(f'"{s}"' for s in unheard))
+            if not kept:
+                return ProofreadResult(transcript, warnings)
     try:
         answer = ask_cached(client, folder, ANSWER_NAME, SYSTEM,
                             prompt(transcript, terms, second), model, refresh=refresh)

@@ -144,6 +144,8 @@ class Transcript(BaseModel):
     model: str
     words: list[Word]
     fixes: list[str] = Field(default_factory=list)  # proofreading: "old -> new" per fixed word
+    unheard: list[str] = Field(default_factory=list)  # sentences left out: the second opinion
+    # didn't hear them and Whisper wasn't sure (noise turned into words)
 
     @model_validator(mode="after")
     def _words_in_order(self) -> Transcript:
@@ -433,6 +435,11 @@ class ProofreadStyle(BaseModel):
     # A fix not on the word list needs the second opinion to have heard the new word, and to
     # look this much like the word it replaces (difflib ratio): no rewrites.
     min_similarity: float = Field(default=0.4, ge=0, le=1)
+    # A sentence is noise, not speech, when its mean word probability is under
+    # unheard_max_probability and the second opinion heard under unheard_max_share of its
+    # words: it is left out (0 = off).
+    unheard_max_probability: float = Field(default=0.0, ge=0, le=1)
+    unheard_max_share: float = Field(default=0.25, ge=0, le=1)
 
 
 class VoiceStyle(BaseModel):

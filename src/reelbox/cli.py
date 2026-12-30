@@ -120,7 +120,7 @@ def _stage_transcribe(job: Job, ctx: StageContext) -> list[str]:
         ctx.style.llm.plan_model, wav.read_bytes() if wav.is_file() else None, client,
         ctx.refresh_llm,
     )
-    if checked.transcript.fixes:
+    if checked.transcript.fixes or checked.transcript.unheard:
         save_artifact(folder, transcribe.TRANSCRIPT_FILE, checked.transcript)
     return result.warnings + checked.warnings
 
