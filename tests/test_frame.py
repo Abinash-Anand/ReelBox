@@ -29,6 +29,7 @@ from reelbox.stages.frame import (
     plan_zooms,
     smooth_path,
     stabilize_clips,
+    steady_pairs,
     used_shake,
 )
 
@@ -424,3 +425,32 @@ def test_punch_ins_on_two_people_are_capped_to_keep_both(landscape: Path) -> Non
     wide = plan_framing(media(1280, 720), landscape, PLAN, FR, ZONE,
                         PeopleDetector([0.2, 0.8], [0.1, 0.1]), zooms=zooms).framing
     assert wide.zooms == []
+
+
+class CrowdDetector:
+    """The speaker at x 0.5, plus a different passer-by every sample, as big as them."""
+
+    def __init__(self) -> None:
+        self.n = 0
+
+    def detect(self, frame: NDArray[np.uint8]) -> list[Face]:
+        h, w = frame.shape[:2]
+        other = [0.15, 0.85, 0.3, 0.7, 0.2][self.n % 5]
+        self.n += 1
+        return [Face(x=0.5 * w, y=0.4 * h, w=0.1 * w, h=0.1 * w, score=0.95),
+                Face(x=other * w, y=0.4 * h, w=0.1 * w, h=0.1 * w, score=0.9)]
+
+
+def test_crowd_faces_passing_by_are_not_a_second_person(landscape: Path) -> None:
+    result = plan_framing(media(1280, 720), landscape, PLAN, FR, ZONE, CrowdDetector())
+    assert result.framing.method == "face"
+
+
+def test_steady_pairs_keep_only_long_steady_runs() -> None:
+    steady = (100.0, 400.0, 50.0, 60.0)
+    jump = (100.0, 700.0, 50.0, 60.0)  # the gap grew by 5 face widths
+    need = round(FR.group_min_run_s * FR.sample_fps)
+    pairs = [steady] * need + [jump] + [steady] * (need - 1) + [None, steady]
+    kept = steady_pairs(pairs, FR)
+    assert kept[:need] == [steady] * need
+    assert all(p is None for p in kept[need:])

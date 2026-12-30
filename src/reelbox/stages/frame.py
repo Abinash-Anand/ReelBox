@@ -278,7 +278,7 @@ def plan_drifts(
     return drifts
 
 
-Pair = tuple[float, float, float]  # two faces: left edge, right edge, mean centre height
+Pair = tuple[float, float, float, float]  # two faces: left edge, right edge, mean y, face w
 
 
 def _pair(faces: list[Face], style: FramingStyle) -> Pair | None:
@@ -290,7 +290,7 @@ def _pair(faces: list[Face], style: FramingStyle) -> Pair | None:
     if b.w * b.h < style.second_face_min_share * a.w * a.h:
         return None
     return (min(a.x - a.w / 2, b.x - b.w / 2), max(a.x + a.w / 2, b.x + b.w / 2),
-            (a.y + b.y) / 2)
+            (a.y + b.y) / 2, a.w)
 
 
 def detect_path(
@@ -312,7 +312,8 @@ def detect_path(
         times.append(t)
         if pairs is not None:
             two = _pair(faces, style)
-            pairs.append(None if two is None else (two[0] * sx, two[1] * sx, two[2] * sy))
+            pairs.append(None if two is None
+                         else (two[0] * sx, two[1] * sx, two[2] * sy, two[3] * sx))
         if faces:
             face = _pick(faces, previous)
             previous = (face.x, face.y)
@@ -357,9 +358,10 @@ def plan_framing(
             framing,
             [f"A face was found in only {share}% of the video, so it uses a centre crop."],
         )
-    two = sum(p is not None for p in pairs)
-    if style.two_face_ratio > 0 and two / len(times) >= style.two_face_ratio:
-        return group_framing(framing, times, pairs, style)
+    together = steady_pairs(pairs, style)
+    if style.two_face_ratio > 0 and \
+            sum(p is not None for p in together) / len(times) >= style.two_face_ratio:
+        return group_framing(framing, times, together, style)
     path = smooth_path(times, _fill_gaps(xs), _fill_gaps(ys), crop.width, style)
     framing = framing.model_copy(update={
         "method": "face",
@@ -369,6 +371,27 @@ def plan_framing(
                           size_scale(sizes, crop, style)),
     })
     return FramingResult(framing)
+
+
+def steady_pairs(pairs: list[Pair | None], style: FramingStyle) -> list[Pair | None]:
+    """The pairs that are two people together: runs of consecutive samples in which the gap
+    between the faces changes by less than group_max_change face widths, lasting at least
+    group_min_run_s. Others become None (a crowd's second face changes every sample)."""
+    out: list[Pair | None] = [None] * len(pairs)
+    need = max(1, round(style.group_min_run_s * style.sample_fps))
+    run: list[int] = []
+    for i, pair in enumerate([*pairs, None]):
+        last = pairs[run[-1]] if run else None
+        if pair is not None and last is not None and \
+                abs((pair[1] - pair[0]) - (last[1] - last[0])) \
+                < style.group_max_change * max(pair[3], last[3]):
+            run.append(i)
+            continue
+        if len(run) >= need:
+            for k in run:
+                out[k] = pairs[k]
+        run = [i] if pair is not None else []
+    return out
 
 
 def group_framing(framing: Framing, times: list[float], pairs: list[Pair | None],

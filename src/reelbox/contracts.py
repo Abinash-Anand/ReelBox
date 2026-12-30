@@ -317,10 +317,14 @@ class FramingStyle(BaseModel):
     # filmed from afar); 0 turns it off.
     min_face_share: float = Field(default=0.0, ge=0, lt=1)
     # Two people (SPEC 33): a second face counts when its area is at least this share of the
-    # biggest (passers-by stay out); with two in at least two_face_ratio of the sampled frames
-    # the crop follows the middle of both faces and keeps group_margin (share of the crop
-    # width) beside them. two_face_ratio 0 turns it off.
+    # biggest. The two are together when the gap between them changes by less than
+    # group_max_change face widths per sample for group_min_run_s or longer (people walking
+    # past a crowd shot change every sample). Together in at least two_face_ratio of the
+    # sampled frames: the crop follows the middle of both faces and keeps group_margin (share
+    # of the crop width) beside them. two_face_ratio 0 turns it off.
     second_face_min_share: float = Field(default=0.35, gt=0, le=1)
+    group_max_change: float = Field(default=0.5, gt=0)
+    group_min_run_s: float = Field(default=1.5, ge=0)
     two_face_ratio: float = Field(default=0.30, ge=0, le=1)
     group_margin: float = Field(default=0.06, ge=0, lt=0.5)
 

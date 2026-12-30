@@ -61,7 +61,7 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 30. An HDR clip (transfer `smpte2084` or `arib-std-b67`) is tone mapped to bt709 SDR (`color.tonemap`) before the grade, in the Reel and in the stills sent to GWDG and the cover; `ingest` warns that it is HDR.
 31. A mood with `grade.lut` grades through that `.cube` file (`lut3d`, mixed by `grade.lut_strength`) instead of `eq`/`colortemperature`; a missing file warns and falls back to `eq`. `grade.grain` adds temporal grain after the grade and before captions and graphics.
 32. With `stabilize.enabled`, a used centre-crop clip whose kept stretch shakes more than `stabilize.shake_threshold` is stabilised with two-pass vid.stab (detection cached in the job folder); face-tracked clips are never stabilised.
-33. When two people (the second face at least `framing.second_face_min_share` of the biggest face's area) are in at least `framing.two_face_ratio` of a clip's sampled frames, the crop follows both (`method: group`) and keeps both faces inside it whenever they fit the 9:16 width; otherwise it centres between them with a warning.
+33. When two people (the second face at least `framing.second_face_min_share` of the biggest face's area, the gap between them steady for `framing.group_min_run_s`: passers-by don't count) are in at least `framing.two_face_ratio` of a clip's sampled frames, the crop follows both (`method: group`) and keeps both faces inside it whenever they fit the 9:16 width; otherwise it centres between them with a warning.
 
 ## Decisions
 | Decision | Why | Date |

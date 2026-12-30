@@ -66,6 +66,8 @@ framing:
   max_scale: 1.3          # base zoom at most: lifts a low face out of the UI zone, enlarges a small one
   min_face_share: 0.06    # a face under 6% of the frame height is zoomed towards it (up to max_scale)
   second_face_min_share: 0.35  # a second face counts at 35% of the biggest's area (passers-by don't)
+  group_max_change: 0.5   # together: the gap between the faces changes < half a face per sample...
+  group_min_run_s: 1.5    # ...for this long (a crowd's faces change every sample)
   two_face_ratio: 0.3     # two faces in 30% of the frames or more: frame both people; 0 = off
   group_margin: 0.06      # room beside the two faces, share of the crop width
 
