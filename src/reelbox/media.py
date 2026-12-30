@@ -789,6 +789,160 @@ def render_reel(
     return target
 
 
+@dataclass(frozen=True)
+class Ramp:
+    """Slow motion that eases in: the slowness (output seconds per source second) goes from
+    1 to `slowness` over the first `ramp_s` source seconds and stays there."""
+
+    ramp_s: float
+    slowness: float
+
+
+def ramp_for(duration_s: float, speed: float, ramp_s: float) -> Ramp | None:
+    """The ramp that keeps a slow piece's planned length (duration_s / speed): the slowness
+    after the ramp is a little more than 1 / speed. None when there is nothing to ease."""
+    if speed >= 1 or ramp_s <= 0:
+        return None
+    r = min(ramp_s, duration_s / 2)
+    planned = duration_s / speed
+    # r * (1 + k) / 2 + (D - r) * k = planned
+    k = (planned - r / 2) / (duration_s - r / 2)
+    return Ramp(r, k) if r > 0 and k > 1 else None
+
+
+def ramp_seconds(ramp: Ramp, u: float) -> float:
+    """Output seconds at u source seconds into the piece (the formula the plate's setpts
+    uses)."""
+    if u < ramp.ramp_s:
+        return u + (ramp.slowness - 1) * u * u / (2 * ramp.ramp_s)
+    return ramp.ramp_s * (1 + ramp.slowness) / 2 + (u - ramp.ramp_s) * ramp.slowness
+
+
+def _ramp_pts(ramp: Ramp, take: float) -> str:
+    u = f"(N/{take:.6f})"
+    r, k = ramp.ramp_s, ramp.slowness
+    return (f"if(lt({u}\\,{r:.6f})\\,{u}+{(k - 1) / (2 * r):.8f}*{u}*{u}"
+            f"\\,{r * (1 + k) / 2:.8f}+({u}-{r:.6f})*{k:.8f})/TB")
+
+
+def render_plate(
+    *,
+    piece: Piece,
+    area: tuple[int, int, int, int],
+    size: tuple[int, int],
+    target: Path,
+    fps: float,
+    grade: GradeStyle | None,
+    crf: int,
+    render: RenderStyle,
+    ramp: Ramp | None = None,
+    encoder: str = "libx264",
+) -> Path:
+    """One piece as a graded plate for the compositor: its frames in order (stabilised,
+    slowed), cropped to `area` (x, y, w, h: the part the camera visits), scaled to `size`,
+    tone mapped or made bt709 limited, graded (no vignette: the compositor draws it).
+    No audio."""
+    rate = frame_rate(fps)
+    last = max(e for _, e in piece.segments)
+    half = 0.5 * piece.speed / fps
+    select = "+".join(f"between(t,{a - half:.6f},{b - half:.6f})" for a, b in piece.segments)
+    if ramp is not None:
+        take = fps * ramp.slowness
+        timing = f"fps={take:.6f},select='{select}',setpts='{_ramp_pts(ramp, take)}',fps={rate}"
+    else:
+        take_rate = rate if piece.speed >= 1 else f"{fps / piece.speed:.6f}"
+        timing = f"fps={take_rate},select='{select}',setpts=N/(({rate})*TB)"
+    x, y, w, h = area
+    look = grade_filter(grade.model_copy(update={"vignette": 0.0}) if grade else None)
+    chain = (
+        "[0:v]" + (f"{piece.stabilize}," if piece.stabilize else "") + timing
+        + f",crop={w}:{h}:{x}:{y},scale={size[0]}:{size[1]}:flags=lanczos"
+        + (f",{piece.tonemap}" if piece.tonemap else f":{TO_BT709_LIMITED}")
+        + ",setsar=1" + (f",{look}" if look else "") + f",format=yuv420p,{BT709_PARAMS}[vout]"
+    )
+    script = target.with_suffix(".filter")
+    script.write_text(chain, encoding="utf-8")
+    encode = EncodeStyle(width=size[0], height=size[1], crf=crf, preset="fast",
+                         scale_flags="lanczos")
+    codec = _video_codec_args(encoder, encode, render)
+    partial = target.with_name(target.stem + ".partial" + target.suffix)
+    _run_ffmpeg(
+        [_require("ffmpeg"), "-hide_banner", "-nostats", "-y", "-t", f"{last + 1.0:.3f}",
+         "-i", str(piece.path.resolve()), *_graph_args(script.resolve()), "-map", "[vout]",
+         *codec, "-g", str(max(1, round(fps))), "-r", rate, "-an", str(partial.resolve())],
+        "Making a plate for the compositor",
+        cwd=target.parent,
+    )
+    os.replace(partial, target)
+    return target
+
+
+def render_broll_plate(overlay: Overlay, target: Path, size: tuple[int, int], fps: float,
+                       grade: GradeStyle | None, crf: int) -> Path:
+    """A b-roll file filled to `size` and graded like the Reel: an .mp4 for a video, a .jpg
+    for a photo (`target`'s suffix is set here). Returns the file made."""
+    w, h = size
+    look = grade_filter(grade.model_copy(update={"vignette": 0.0}) if grade else None)
+    fill = (f"scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos"
+            f":{TO_BT709_LIMITED},crop={w}:{h},setsar=1" + (f",{look}" if look else ""))
+    if overlay.photo:
+        out = target.with_suffix(".jpg")
+        _run_ffmpeg([_require("ffmpeg"), "-hide_banner", "-nostats", "-y",
+                     "-i", str(overlay.path.resolve()), "-vf", fill, "-frames:v", "1",
+                     "-q:v", "2", str(out.resolve())], "Making a b-roll photo plate")
+        return out
+    out = target.with_suffix(".mp4")
+    length = overlay.end - overlay.start + 0.5
+    _run_ffmpeg([_require("ffmpeg"), "-hide_banner", "-nostats", "-y",
+                 "-ss", f"{overlay.clip_start:.3f}", "-t", f"{length:.3f}",
+                 "-i", str(overlay.path.resolve()),
+                 "-vf", f"fps={frame_rate(fps)},{fill},format=yuv420p,{BT709_PARAMS}",
+                 "-c:v", "libx264", "-preset", "fast", "-crf", str(crf), "-pix_fmt", "yuv420p",
+                 *BT709_TAGS, "-an", str(out.resolve())], "Making a b-roll plate")
+    return out
+
+
+def finish_reel(
+    *,
+    video: Path,
+    cuts: list[Cut],
+    target: Path,
+    workdir: Path,
+    encode: EncodeStyle,
+    fps: float,
+    render: RenderStyle,
+    two_pass_loudness: bool,
+    voice: VoiceStyle | None = None,
+    encoder: str = "libx264",
+) -> Path:
+    """The compositor's video encoded as the Reel (the project's encoder and quality, bt709
+    limited, tagged) with the clips' audio, levelled like render_reel's."""
+    rate = frame_rate(fps)
+    audio_args, index = _audio_inputs(cuts, 1)
+    norm = _loudnorm(cuts, workdir, render, render.true_peak_db, two_pass_loudness, voice)
+    graph = ";\n".join([
+        f"[0:v]fps={rate},scale={encode.width}:{encode.height}:flags={encode.scale_flags}"
+        f":{TO_BT709_LIMITED},setsar=1,format=yuv420p,{BT709_PARAMS}[vout]",
+        _audio_chain(cuts, index, render.fade_ms / 1000, voice),
+        f"[ac]{norm},aresample=48000[aout]",
+    ])
+    script = workdir / "finish.filter"
+    script.write_text(graph, encoding="utf-8")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    partial = target.with_name(target.stem + ".partial" + target.suffix)
+    _run_ffmpeg(
+        [_require("ffmpeg"), "-hide_banner", "-nostats", "-y", "-i", str(video.resolve()),
+         *audio_args, *_graph_args(script.resolve()), "-map", "[vout]", "-map", "[aout]",
+         *_video_codec_args(encoder, encode, render), "-r", rate,
+         "-c:a", "aac", "-b:a", render.audio_bitrate, "-ar", "48000",
+         "-movflags", "+faststart", "-shortest", str(partial.resolve())],
+        "Encoding the compositor's Reel",
+        cwd=workdir,
+    )
+    os.replace(partial, target)
+    return target
+
+
 def sample_frames(
     source: Path, fps: float, width: int, height: int, color: ColorStyle | None = None
 ) -> Iterator[tuple[float, NDArray[np.uint8]]]:

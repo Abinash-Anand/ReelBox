@@ -1,0 +1,665 @@
+{
+ "$defs": {
+  "BrollProps": {
+   "properties": {
+    "end": {
+     "minimum": 0,
+     "title": "End",
+     "type": "integer"
+    },
+    "fade": {
+     "default": 0,
+     "minimum": 0,
+     "title": "Fade",
+     "type": "integer"
+    },
+    "photo": {
+     "default": false,
+     "title": "Photo",
+     "type": "boolean"
+    },
+    "src": {
+     "title": "Src",
+     "type": "string"
+    },
+    "start": {
+     "minimum": 0,
+     "title": "Start",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "src",
+    "start",
+    "end"
+   ],
+   "title": "BrollProps",
+   "type": "object"
+  },
+  "CameraMove": {
+   "description": "A zoom over the plate, frames relative to the piece's first frame. Punches add up\n(scale is the peak, eased in and out over `ramp`); a drift goes from scale_from to\nscale_to and multiplies the result.",
+   "properties": {
+    "end": {
+     "minimum": 0,
+     "title": "End",
+     "type": "integer"
+    },
+    "kind": {
+     "enum": [
+      "punch",
+      "drift"
+     ],
+     "title": "Kind",
+     "type": "string"
+    },
+    "ramp": {
+     "default": 0,
+     "minimum": 0,
+     "title": "Ramp",
+     "type": "integer"
+    },
+    "scale_from": {
+     "default": 1.0,
+     "minimum": 1,
+     "title": "Scale From",
+     "type": "number"
+    },
+    "scale_to": {
+     "minimum": 1,
+     "title": "Scale To",
+     "type": "number"
+    },
+    "start": {
+     "minimum": 0,
+     "title": "Start",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "kind",
+    "start",
+    "end",
+    "scale_to"
+   ],
+   "title": "CameraMove",
+   "type": "object"
+  },
+  "CaptionProps": {
+   "properties": {
+    "end": {
+     "minimum": 0,
+     "title": "End",
+     "type": "integer"
+    },
+    "font_size": {
+     "exclusiveMinimum": 0,
+     "title": "Font Size",
+     "type": "integer"
+    },
+    "lines": {
+     "items": {
+      "items": {
+       "$ref": "#/$defs/CaptionWordProps"
+      },
+      "type": "array"
+     },
+     "minItems": 1,
+     "title": "Lines",
+     "type": "array"
+    },
+    "pop": {
+     "default": 1.0,
+     "minimum": 1,
+     "title": "Pop",
+     "type": "number"
+    },
+    "start": {
+     "minimum": 0,
+     "title": "Start",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "start",
+    "end",
+    "lines",
+    "font_size"
+   ],
+   "title": "CaptionProps",
+   "type": "object"
+  },
+  "CaptionWordProps": {
+   "properties": {
+    "accent": {
+     "default": false,
+     "title": "Accent",
+     "type": "boolean"
+    },
+    "start": {
+     "minimum": 0,
+     "title": "Start",
+     "type": "integer"
+    },
+    "text": {
+     "title": "Text",
+     "type": "string"
+    }
+   },
+   "required": [
+    "text",
+    "start"
+   ],
+   "title": "CaptionWordProps",
+   "type": "object"
+  },
+  "CompositorStyle": {
+   "description": "The Remotion compositor (SPEC 38): look of the camera, captions and overlays.",
+   "properties": {
+    "active_scale": {
+     "default": 1.12,
+     "maximum": 1.6,
+     "minimum": 1,
+     "title": "Active Scale",
+     "type": "number"
+    },
+    "caption_rise_px": {
+     "default": 24,
+     "minimum": 0,
+     "title": "Caption Rise Px",
+     "type": "integer"
+    },
+    "card_slide_px": {
+     "default": 160,
+     "minimum": 0,
+     "title": "Card Slide Px",
+     "type": "integer"
+    },
+    "concurrency": {
+     "anyOf": [
+      {
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Concurrency"
+    },
+    "drift_ease": {
+     "default": [
+      0.45,
+      0.0,
+      0.55,
+      1.0
+     ],
+     "maxItems": 4,
+     "minItems": 4,
+     "prefixItems": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "number"
+      },
+      {
+       "type": "number"
+      },
+      {
+       "type": "number"
+      }
+     ],
+     "title": "Drift Ease",
+     "type": "array"
+    },
+    "plate_crf": {
+     "default": 12,
+     "maximum": 30,
+     "minimum": 0,
+     "title": "Plate Crf",
+     "type": "integer"
+    },
+    "progress_bar": {
+     "default": true,
+     "title": "Progress Bar",
+     "type": "boolean"
+    },
+    "progress_px": {
+     "default": 6,
+     "minimum": 1,
+     "title": "Progress Px",
+     "type": "integer"
+    },
+    "punch_ease": {
+     "default": [
+      0.33,
+      0.0,
+      0.2,
+      1.0
+     ],
+     "maxItems": 4,
+     "minItems": 4,
+     "prefixItems": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "number"
+      },
+      {
+       "type": "number"
+      },
+      {
+       "type": "number"
+      }
+     ],
+     "title": "Punch Ease",
+     "type": "array"
+    },
+    "scrim_height": {
+     "default": 0.34,
+     "exclusiveMinimum": 0,
+     "maximum": 1,
+     "title": "Scrim Height",
+     "type": "number"
+    },
+    "scrim_opacity": {
+     "default": 0.55,
+     "maximum": 1,
+     "minimum": 0,
+     "title": "Scrim Opacity",
+     "type": "number"
+    },
+    "timeout_s": {
+     "default": 3600,
+     "exclusiveMinimum": 0,
+     "title": "Timeout S",
+     "type": "integer"
+    },
+    "video_crf": {
+     "default": 10,
+     "maximum": 30,
+     "minimum": 1,
+     "title": "Video Crf",
+     "type": "integer"
+    }
+   },
+   "title": "CompositorStyle",
+   "type": "object"
+  },
+  "OverlayProps": {
+   "properties": {
+    "end": {
+     "minimum": 0,
+     "title": "End",
+     "type": "integer"
+    },
+    "kind": {
+     "enum": [
+      "keyword_pop",
+      "stat_card"
+     ],
+     "title": "Kind",
+     "type": "string"
+    },
+    "start": {
+     "minimum": 0,
+     "title": "Start",
+     "type": "integer"
+    },
+    "text": {
+     "title": "Text",
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind",
+    "start",
+    "end",
+    "text"
+   ],
+   "title": "OverlayProps",
+   "type": "object"
+  },
+  "PlateProps": {
+   "description": "One piece: its ffmpeg plate, where it plays, and the camera over it.",
+   "properties": {
+    "anchor_y": {
+     "default": 0.5,
+     "maximum": 1,
+     "minimum": 0,
+     "title": "Anchor Y",
+     "type": "number"
+    },
+    "box_height": {
+     "exclusiveMinimum": 0,
+     "title": "Box Height",
+     "type": "number"
+    },
+    "box_width": {
+     "exclusiveMinimum": 0,
+     "title": "Box Width",
+     "type": "number"
+    },
+    "frames": {
+     "minimum": 1,
+     "title": "Frames",
+     "type": "integer"
+    },
+    "height": {
+     "exclusiveMinimum": 0,
+     "title": "Height",
+     "type": "integer"
+    },
+    "moves": {
+     "items": {
+      "$ref": "#/$defs/CameraMove"
+     },
+     "title": "Moves",
+     "type": "array"
+    },
+    "overlap": {
+     "default": 0,
+     "minimum": 0,
+     "title": "Overlap",
+     "type": "integer"
+    },
+    "src": {
+     "title": "Src",
+     "type": "string"
+    },
+    "start": {
+     "minimum": 0,
+     "title": "Start",
+     "type": "integer"
+    },
+    "track": {
+     "items": {
+      "maxItems": 2,
+      "minItems": 2,
+      "prefixItems": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "number"
+       }
+      ],
+      "type": "array"
+     },
+     "minItems": 1,
+     "title": "Track",
+     "type": "array"
+    },
+    "transition": {
+     "default": "none",
+     "enum": [
+      "none",
+      "crossfade",
+      "dip",
+      "zoom",
+      "whip",
+      "blur"
+     ],
+     "title": "Transition",
+     "type": "string"
+    },
+    "width": {
+     "exclusiveMinimum": 0,
+     "title": "Width",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "src",
+    "start",
+    "frames",
+    "width",
+    "height",
+    "box_width",
+    "box_height",
+    "track"
+   ],
+   "title": "PlateProps",
+   "type": "object"
+  },
+  "TitleProps": {
+   "properties": {
+    "blur": {
+     "default": 0,
+     "minimum": 0,
+     "title": "Blur",
+     "type": "number"
+    },
+    "end": {
+     "minimum": 0,
+     "title": "End",
+     "type": "integer"
+    },
+    "fade_in": {
+     "default": 0,
+     "minimum": 0,
+     "title": "Fade In",
+     "type": "integer"
+    },
+    "fade_out": {
+     "default": 0,
+     "minimum": 0,
+     "title": "Fade Out",
+     "type": "integer"
+    },
+    "font_size": {
+     "exclusiveMinimum": 0,
+     "title": "Font Size",
+     "type": "integer"
+    },
+    "lines": {
+     "items": {
+      "type": "string"
+     },
+     "minItems": 1,
+     "title": "Lines",
+     "type": "array"
+    },
+    "outline_px": {
+     "default": 0,
+     "minimum": 0,
+     "title": "Outline Px",
+     "type": "number"
+    },
+    "top": {
+     "title": "Top",
+     "type": "number"
+    }
+   },
+   "required": [
+    "lines",
+    "font_size",
+    "top",
+    "end"
+   ],
+   "title": "TitleProps",
+   "type": "object"
+  }
+ },
+ "description": "compositor/props.json: everything the Remotion composition draws. Times are frames\nof the composition, positions canvas pixels (1080x1920).",
+ "properties": {
+  "accent_color": {
+   "title": "Accent Color",
+   "type": "string"
+  },
+  "broll": {
+   "items": {
+    "$ref": "#/$defs/BrollProps"
+   },
+   "title": "Broll",
+   "type": "array"
+  },
+  "caption_color": {
+   "title": "Caption Color",
+   "type": "string"
+  },
+  "captions": {
+   "items": {
+    "$ref": "#/$defs/CaptionProps"
+   },
+   "title": "Captions",
+   "type": "array"
+  },
+  "captions_reserve": {
+   "title": "Captions Reserve",
+   "type": "number"
+  },
+  "card_box_color": {
+   "title": "Card Box Color",
+   "type": "string"
+  },
+  "card_box_opacity": {
+   "title": "Card Box Opacity",
+   "type": "number"
+  },
+  "card_font_size": {
+   "title": "Card Font Size",
+   "type": "integer"
+  },
+  "font_family": {
+   "title": "Font Family",
+   "type": "string"
+  },
+  "font_src": {
+   "title": "Font Src",
+   "type": "string"
+  },
+  "fps": {
+   "exclusiveMinimum": 0,
+   "title": "Fps",
+   "type": "number"
+  },
+  "frames": {
+   "minimum": 1,
+   "title": "Frames",
+   "type": "integer"
+  },
+  "height": {
+   "default": 1920,
+   "title": "Height",
+   "type": "integer"
+  },
+  "highlight": {
+   "title": "Highlight",
+   "type": "boolean"
+  },
+  "highlight_color": {
+   "title": "Highlight Color",
+   "type": "string"
+  },
+  "line_spacing": {
+   "title": "Line Spacing",
+   "type": "number"
+  },
+  "look": {
+   "$ref": "#/$defs/CompositorStyle"
+  },
+  "outline_color": {
+   "title": "Outline Color",
+   "type": "string"
+  },
+  "outline_px": {
+   "title": "Outline Px",
+   "type": "number"
+  },
+  "overlays": {
+   "items": {
+    "$ref": "#/$defs/OverlayProps"
+   },
+   "title": "Overlays",
+   "type": "array"
+  },
+  "plates": {
+   "items": {
+    "$ref": "#/$defs/PlateProps"
+   },
+   "minItems": 1,
+   "title": "Plates",
+   "type": "array"
+  },
+  "pop_font_size": {
+   "title": "Pop Font Size",
+   "type": "integer"
+  },
+  "pop_y": {
+   "title": "Pop Y",
+   "type": "number"
+  },
+  "safe_bottom": {
+   "title": "Safe Bottom",
+   "type": "number"
+  },
+  "safe_left": {
+   "title": "Safe Left",
+   "type": "number"
+  },
+  "safe_right": {
+   "title": "Safe Right",
+   "type": "number"
+  },
+  "safe_top": {
+   "title": "Safe Top",
+   "type": "number"
+  },
+  "shadow_px": {
+   "title": "Shadow Px",
+   "type": "number"
+  },
+  "title": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/TitleProps"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null
+  },
+  "vignette": {
+   "default": 0.0,
+   "title": "Vignette",
+   "type": "number"
+  },
+  "width": {
+   "default": 1080,
+   "title": "Width",
+   "type": "integer"
+  }
+ },
+ "required": [
+  "fps",
+  "frames",
+  "font_src",
+  "font_family",
+  "safe_left",
+  "safe_top",
+  "safe_right",
+  "safe_bottom",
+  "caption_color",
+  "highlight_color",
+  "highlight",
+  "accent_color",
+  "outline_color",
+  "outline_px",
+  "shadow_px",
+  "line_spacing",
+  "captions_reserve",
+  "look",
+  "pop_font_size",
+  "pop_y",
+  "card_font_size",
+  "card_box_color",
+  "card_box_opacity",
+  "plates"
+ ],
+ "title": "CompositorProps",
+ "type": "object"
+}

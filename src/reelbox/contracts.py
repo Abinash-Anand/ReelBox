@@ -284,6 +284,9 @@ class RenderStyle(BaseModel):
     final: FinalEncode
     preview: EncodeStyle
     preview_max_fps: float = Field(gt=0)  # previews stay fast
+    # Who draws the Reel: ffmpeg (libass captions, zoompan) or remotion (compositor/, SPEC 38;
+    # falls back to ffmpeg with a warning when Node or the render fails).
+    compositor: Literal["ffmpeg", "remotion"] = "ffmpeg"
     # Video encoder: cpu (libx264), nvenc (NVIDIA GPU) or auto (NVENC when a test encode works).
     # A failed NVENC render is redone with libx264.
     encoder: Literal["auto", "cpu", "nvenc"] = "cpu"
@@ -583,6 +586,134 @@ class PostStyle(BaseModel):
     max_caption_chars: int = Field(default=600, ge=50, le=2200)
 
 
+Bezier = tuple[float, float, float, float]  # CSS cubic-bezier(x1, y1, x2, y2)
+
+
+class CompositorStyle(BaseModel):
+    """The Remotion compositor (SPEC 38): look of the camera, captions and overlays."""
+
+    punch_ease: Bezier = (0.33, 0.0, 0.2, 1.0)  # zoom punches in and out
+    drift_ease: Bezier = (0.45, 0.0, 0.55, 1.0)  # Ken Burns drifts over scenes
+    active_scale: float = Field(default=1.12, ge=1, le=1.6)  # the spoken word, sprung
+    caption_rise_px: int = Field(default=24, ge=0)  # a caption springs up this far
+    scrim_opacity: float = Field(default=0.55, ge=0, le=1)  # 0 = no scrim behind captions
+    scrim_height: float = Field(default=0.34, gt=0, le=1)  # share of the frame, from the bottom
+    progress_bar: bool = True
+    progress_px: int = Field(default=6, ge=1)
+    card_slide_px: int = Field(default=160, ge=0)  # stat cards slide in from the left
+    plate_crf: int = Field(default=12, ge=0, le=30)  # ffmpeg plates (x264, kept for reruns)
+    video_crf: int = Field(default=10, ge=1, le=30)  # Remotion's output, re-encoded after
+    concurrency: int | None = Field(default=None, ge=1)  # Remotion browser tabs; None: its own
+    timeout_s: int = Field(default=3600, gt=0)
+
+
+class CameraMove(BaseModel):
+    """A zoom over the plate, frames relative to the piece's first frame. Punches add up
+    (scale is the peak, eased in and out over `ramp`); a drift goes from scale_from to
+    scale_to and multiplies the result."""
+
+    kind: Literal["punch", "drift"]
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+    scale_from: float = Field(default=1.0, ge=1)
+    scale_to: float = Field(ge=1)
+    ramp: int = Field(default=0, ge=0)
+
+
+class PlateProps(BaseModel):
+    """One piece: its ffmpeg plate, where it plays, and the camera over it."""
+
+    src: str  # file in the public folder
+    start: int = Field(ge=0)  # composition frame of its first frame
+    frames: int = Field(ge=1)
+    width: int = Field(gt=0)  # plate pixels
+    height: int = Field(gt=0)
+    box_width: float = Field(gt=0)  # zoom-1 crop box in plate pixels (fills the canvas)
+    box_height: float = Field(gt=0)
+    track: list[tuple[float, float]] = Field(min_length=1)  # box top-left per frame (1: still)
+    anchor_y: float = Field(default=0.5, ge=0, le=1)  # zooms keep this height of the box still
+    moves: list[CameraMove] = Field(default_factory=list)
+    transition: Literal["none", "crossfade", "dip", "zoom", "whip", "blur"] = "none"
+    overlap: int = Field(default=0, ge=0)  # frames it plays over the piece before
+
+
+class CaptionWordProps(BaseModel):
+    text: str
+    start: int = Field(ge=0)  # frame it is spoken (lit from here to the next word)
+    accent: bool = False
+
+
+class CaptionProps(BaseModel):
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+    lines: list[list[CaptionWordProps]] = Field(min_length=1)
+    font_size: int = Field(gt=0)
+    pop: float = Field(default=1.0, ge=1)  # accent pop scale
+
+
+class OverlayProps(BaseModel):
+    kind: Literal["keyword_pop", "stat_card"]
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+    text: str
+
+
+class BrollProps(BaseModel):
+    src: str
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+    photo: bool = False
+    fade: int = Field(default=0, ge=0)
+
+
+class TitleProps(BaseModel):
+    lines: list[str] = Field(min_length=1)
+    font_size: int = Field(gt=0)
+    top: float  # canvas px
+    end: int = Field(ge=0)
+    fade_in: int = Field(default=0, ge=0)
+    fade_out: int = Field(default=0, ge=0)
+    outline_px: float = Field(default=0, ge=0)
+    blur: float = Field(default=0, ge=0)
+
+
+class CompositorProps(BaseModel):
+    """compositor/props.json: everything the Remotion composition draws. Times are frames
+    of the composition, positions canvas pixels (1080x1920)."""
+
+    fps: float = Field(gt=0)
+    frames: int = Field(ge=1)
+    width: int = 1080
+    height: int = 1920
+    font_src: str  # caption font file in the public folder
+    font_family: str
+    safe_left: float
+    safe_top: float
+    safe_right: float
+    safe_bottom: float
+    caption_color: str
+    highlight_color: str
+    highlight: bool
+    accent_color: str
+    outline_color: str
+    outline_px: float
+    shadow_px: float
+    line_spacing: float
+    captions_reserve: float  # canvas px above the safe bottom kept for captions
+    look: CompositorStyle
+    pop_font_size: int
+    pop_y: float  # canvas px, the pop's centre
+    card_font_size: int
+    card_box_color: str
+    card_box_opacity: float
+    vignette: float = 0.0  # lens angle (radians) as in the grade; 0 = none
+    plates: list[PlateProps] = Field(min_length=1)
+    captions: list[CaptionProps] = Field(default_factory=list)
+    overlays: list[OverlayProps] = Field(default_factory=list)
+    broll: list[BrollProps] = Field(default_factory=list)
+    title: TitleProps | None = None
+
+
 class Style(BaseModel):
     """The style guide, loaded from config/style.yaml, with a mood's overrides merged in."""
 
@@ -601,6 +732,7 @@ class Style(BaseModel):
     shots: ShotStyle = Field(default_factory=ShotStyle)
     stabilize: StabilizeStyle = Field(default_factory=StabilizeStyle)
     cues: CueStyle = Field(default_factory=CueStyle)
+    compositor: CompositorStyle = Field(default_factory=CompositorStyle)
     broll: BrollStyle = Field(default_factory=BrollStyle)
     post: PostStyle = Field(default_factory=PostStyle)
     proofread: ProofreadStyle = Field(default_factory=ProofreadStyle)

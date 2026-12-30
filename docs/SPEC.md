@@ -72,6 +72,8 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 35. A speechless clip long enough for it gives up to `pacing.scene_windows` scenes, at least `pacing.scene_window_gap_s` apart, steadiest first, played in source order; the length limit shortens and drops them like other scenes.
 36. With the LLM on and three blocks or more, the plan's blocks (hook, speech runs, scenes) follow GWDG's hook -> build -> payoff order for the brief, and every segment carries its beat; a bad answer or no LLM keeps the source order with a warning only for the bad answer.
 37. `EditPlan.cues` holds zoom punches (which the frame stage uses), keyword pops, stat cards, b-roll cuts and speed ramps, anchored to words or scene starts; keyword pops and stat cards are drawn inside the safe zone.
+38. With `render.compositor: remotion`, ffmpeg makes one graded plate per piece (trim, vid.stab, tone map, LUT, grain, slow motion and speed ramp), Remotion (`compositor/`) composes the eased camera, kinetic captions with a scrim inside the safe zone, cue overlays (keyword pops, stat-card lower thirds, title card, progress bar, b-roll) and transitions (scale-fade, whip-pan, directional blur, crossfade, dip), and ffmpeg encodes the final with the two-pass mastered audio (-14 LUFS / -1 dBTP speech); the Reel passes every hard check of the ffmpeg path.
+39. If Node, `compositor/node_modules` or the Remotion render fails, the ffmpeg path makes the Reel and the job warns.
 
 ## Decisions
 | Decision | Why | Date |
