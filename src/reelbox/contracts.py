@@ -203,6 +203,13 @@ class PacingStyle(BaseModel):
     scenes: Literal["speechless_clips", "clip_edges"] = "speechless_clips"
     scene_min_s: float = Field(default=2.5, gt=0)  # shorter stretches aren't kept as scenes
     scene_max_s: float = Field(default=6.0, gt=0)  # longer ones are trimmed to this
+    # A long speechless clip gives up to this many scenes (highlights), at least
+    # scene_window_gap_s apart, steadiest first, played in source order.
+    scene_windows: int = Field(default=1, ge=1, le=6)
+    scene_window_gap_s: float = Field(default=2.0, ge=0)
+    # Order of the blocks (hook, speech runs, scenes): "llm" asks the story model for
+    # hook -> build -> payoff with the brief; "source" keeps the recording order.
+    arc: Literal["llm", "source"] = "llm"
     sentence_pause_ms: int = Field(ge=0)  # allowance after . ! ? so points can land
     lead_in_ms: int = Field(ge=0)  # kept before the first word
     tail_ms: int = Field(ge=0)  # kept after the last word
@@ -591,6 +598,7 @@ class Segment(BaseModel):
     end: float = Field(ge=0)
     kind: Literal["speech", "scene"] = "speech"  # scenes are speechless picture, cut at ends only
     speed: float = Field(default=1.0, gt=0, le=1)  # below 1: slow motion (scenes only)
+    beat: Literal["hook", "build", "payoff"] | None = None  # its place in the story arc
 
     @model_validator(mode="after")
     def _positive(self) -> Segment:

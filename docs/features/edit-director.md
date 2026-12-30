@@ -8,7 +8,7 @@ The plan stage directs the edit instead of only filtering sentences: per-job sty
 
 ## Behavior
 - Overrides: `--override key=value` (repeatable, dotted keys, YAML values) and `--job-config patch.yaml` (a partial style file) on `run`, `rerun` and `eval`. Applied after the mood, checked against the `Style` schema like moods. The job keeps its patch (`job.style_patch`); a rerun adds new flags on top. `style-xmas-pass3.yaml` style copies become a few lines of patch.
-- Highlight windows: a speechless clip gives up to `pacing.scene_windows` scenes (default 2), each `scene_min_s`–`scene_max_s` long, at least `pacing.scene_window_gap_s` apart, chosen steadiest first (shots.json shake) and played in source order. A clip too short for two keeps one. The length limit shortens and drops them like other scenes (weakest look first, then the later window). Two windows of one clip are joined by the scene transition.
+- Highlight windows: a speechless clip gives up to `pacing.scene_windows` scenes (default 2), each `scene_min_s`–`scene_max_s` long, at least `pacing.scene_window_gap_s` apart, chosen steadiest first (shots.json shake) and played in source order. A clip too short for two keeps one. The length limit shortens and drops them like other scenes (weakest look first, then the later window). Two windows of one clip meet in a plain cut (they play forward in one piece).
 - Story arc: the plan is cut into blocks (the hook, each run of one clip's speech, each scene). With the LLM on and three blocks or more, GWDG's story model labels them hook, build and payoff for the brief (`llm/arc.json`, cached); blocks it leaves out keep their place in build, in source order. Without the LLM (or on a bad answer: warning): the source order, first block hook, last block payoff. Each segment carries its `beat`. A speech hook moved out of first place stops being `plan.hook`.
 - Cues (`EditPlan.cues`, joined source seconds, anchored to a word where there is one):
   - `zoom_punch`: the punch-ins at new sentences (moved from the frame stage, which now reads them from the plan; plans without cues still get the old zooms).
@@ -22,7 +22,7 @@ The plan stage directs the edit instead of only filtering sentences: per-job sty
 ## Contract changes (`src/reelbox/contracts.py`)
 - `Job.style_patch: dict`; `Segment.beat: "hook" | "build" | "payoff" | None`.
 - `Cue` (`kind`, `at`, `end`, `word`, `text`, `scale`, `speed`); `EditPlan.cues`.
-- `PacingStyle.scene_windows`, `scene_window_gap_s`, `arc` (`llm` | `source`); `CueStyle` (`enabled`, `pops_per_min`, `pop_s`, `cards_max`, `card_s`, `ramp_s`, `llm`); `TransitionStyle.at_scene_jumps`.
+- `PacingStyle.scene_windows`, `scene_window_gap_s`, `arc` (`llm` | `source`); `CueStyle` (`enabled`, `pops_per_min`, `pop_s`, `cards_max`, `card_s`, `ramp_s`, `llm`).
 
 ## Work per layer
 - `config.py`: `load_style(path, mood, patch)`, `parse_overrides`, `read_patch`.

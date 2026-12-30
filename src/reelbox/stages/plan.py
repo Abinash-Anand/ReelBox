@@ -9,6 +9,7 @@ from __future__ import annotations
 import string
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any, Literal
 
 from reelbox.contracts import (
     Accent,
@@ -19,6 +20,7 @@ from reelbox.contracts import (
     PacingStyle,
     Segment,
     Shots,
+    ShotSample,
     StageError,
     StoryPick,
     Transcript,
@@ -471,6 +473,36 @@ def _window(start: float, end: float, keep: float, anchor: str, speed: float = 1
     return Segment(start=mid - keep / 2, end=mid + keep / 2, kind="scene", speed=speed)
 
 
+def highlight_windows(start: float, end: float, pacing: PacingStyle, samples: list[ShotSample],
+                      center_weight: float, speed: float = 1.0) -> list[Segment]:
+    """Up to pacing.scene_windows scenes from one speechless clip, in source order: the
+    steadiest full-length window first (its middle without shake samples), then more from
+    what is left, each at least scene_window_gap_s from the others and scene_min_s long
+    (all in played seconds; a clip shorter than scene_min_s is kept whole)."""
+    longest = pacing.scene_max_s * speed
+    keep = min(end - start, longest)
+    if keep < MIN_SEGMENT_S:
+        return []
+    first = best_start(start, end, keep, samples, center_weight)
+    windows = [Segment(start=first, end=first + keep, kind="scene", speed=speed)
+               if samples else _window(start, end, keep, "middle", speed)]
+    gap = pacing.scene_window_gap_s * speed
+    while len(windows) < pacing.scene_windows:
+        spans, edge = [], start
+        for w in sorted(windows, key=lambda w: w.start):
+            spans.append((edge, w.start - gap))
+            edge = w.end + gap
+        spans.append((edge, end))
+        a, b = max(spans, key=lambda span: span[1] - span[0])
+        if b - a < pacing.scene_min_s * speed - _EPS:
+            break
+        keep = min(b - a, longest)
+        at = best_start(a, b, keep, samples, center_weight)
+        windows.append(Segment(start=at, end=at + keep, kind="scene", speed=speed)
+                       if samples else _window(a, b, keep, "middle", speed))
+    return sorted(windows, key=lambda w: w.start)
+
+
 def find_scenes(
     transcript: Transcript, bounds: Bounds, pacing: PacingStyle, shots: Shots | None = None,
     center_weight: float = 0.0, speeds: dict[int, float] | None = None,
@@ -486,13 +518,8 @@ def find_scenes(
     for k, (start, end) in enumerate(bounds):
         inside = [w for w in words if start - _EPS <= w.start < end]
         if not inside:
-            speed = (speeds or {}).get(k, 1.0)
-            keep = min(end - start, pacing.scene_max_s * speed)
-            if keep >= MIN_SEGMENT_S:
-                samples = shaky.get(k, [])
-                first = best_start(start, end, keep, samples, center_weight)
-                scenes.append(Segment(start=first, end=first + keep, kind="scene", speed=speed)
-                              if samples else _window(start, end, keep, "middle", speed))
+            scenes += highlight_windows(start, end, pacing, shaky.get(k, []), center_weight,
+                                        (speeds or {}).get(k, 1.0))
             continue
         if pacing.scenes != "clip_edges":
             continue
@@ -667,6 +694,149 @@ def with_scenes(
         captions.append(chunk.model_copy(update={"end": max(end, chunk.start)}))
     new = plan.model_copy(update={"segments": segments, "captions": captions})
     return PlanResult(plan=new, warnings=warnings)
+
+
+Beat = Literal["hook", "build", "payoff"]
+ARC_ANSWER = "arc"  # llm/arc.json
+
+
+@dataclass(frozen=True)
+class Block:
+    """A piece of the story the arc can move: the hook, a run of one clip's speech in
+    order, or one scene. `key` stays the same while the length passes shorten scenes."""
+
+    key: str
+    indices: list[int]  # into plan.segments
+    kind: str  # "speech" or "scene"
+    clip: int
+    seconds: float  # played
+    text: str  # the words, for speech
+
+
+def plan_blocks(plan: EditPlan, bounds: Bounds, words: list[Word], scenes: list[Segment]
+                ) -> list[Block]:
+    """The plan cut into blocks in its current order. A scene's key is the found scene it
+    came from (scenes only shrink inside their window); speech's is its first word."""
+    segs = plan.segments
+    head = hook_end(plan)
+    out: list[Block] = []
+    group: list[int] = []
+
+    def close(hook: bool = False) -> None:
+        if not group:
+            return
+        first = segs[group[0]]
+        clip = clip_at(bounds, first.start)
+        idx = [i for i, w in enumerate(words)
+               if any(segs[g].start <= (w.start + w.end) / 2 < segs[g].end for g in group)]
+        if first.kind == "scene":
+            n = next((k for k, sc in enumerate(scenes) if sc.start - _EPS <= first.start
+                      and first.end <= sc.end + _EPS), group[0])
+            key = f"scene:{n}"
+        else:
+            key = "speech:hook" if hook else f"speech:{clip}:{idx[0] if idx else group[0]}"
+        out.append(Block(key, list(group), first.kind, clip,
+                         sum(segs[g].played for g in group),
+                         " ".join(words[i].text for i in idx)))
+        group.clear()
+
+    start = 0
+    if head is not None:
+        group.extend(range(head + 1))
+        close(hook=True)
+        start = head + 1
+    for i in range(start, len(segs)):
+        seg = segs[i]
+        if group:
+            last = segs[group[-1]]
+            if seg.kind == "scene" or last.kind == "scene" or \
+                    clip_at(bounds, seg.start) != clip_at(bounds, last.start) or \
+                    seg.start < last.end - _EPS:
+                close()
+        group.append(i)
+    close()
+    return out
+
+
+ARC_SYSTEM = (
+    "You edit short vertical videos (Instagram Reels). Order the blocks below into a story "
+    "arc for the creator's brief: hook (the first seconds: grabs attention, usually one "
+    "block), build (develops it), payoff (the moment it builds to; usually the last one or "
+    "two). Speech blocks keep their words; scenes are speechless shots. Use every block id "
+    "exactly once. Answer only JSON: "
+    '{"hook": [ids], "build": [ids], "payoff": [ids], "reason": "one sentence"}'
+)
+
+
+def arc_prompt(blocks: list[Block], brief: str | None, clip_notes: dict[int, str]
+               ) -> tuple[str, str]:
+    """System and user messages asking for the arc; blocks listed in their current order
+    (the recording's, with a speech hook first)."""
+    lines = [f"Creator's brief: {brief}" if brief else "No brief: make it engaging."]
+    lines.append("Blocks:")
+    for n, block in enumerate(blocks):
+        what = (f'speech: "{block.text}"' if block.kind == "speech"
+                else f"scene: {clip_notes.get(block.clip) or 'scenery'}")
+        lines.append(f"[{n}] clip {block.clip + 1}, {block.seconds:.1f} s, {what}")
+    return ARC_SYSTEM, "\n".join(lines)
+
+
+def read_arc(answer: dict[str, Any] | None, blocks: list[Block]
+             ) -> list[tuple[str, Beat]] | None:
+    """The model's arc as (block key, beat) in play order; None when it isn't usable (an
+    unknown or repeated id, or no hook). Blocks it leaves out join the build, in order."""
+    if not answer:
+        return None
+    seen: set[int] = set()
+    order: list[tuple[str, Beat]] = []
+    beats: tuple[Beat, ...] = ("hook", "build", "payoff")
+    for beat in beats:
+        ids = answer.get(beat, [])
+        if not isinstance(ids, list):
+            return None
+        for item in ids:
+            if not isinstance(item, int) or isinstance(item, bool) or \
+                    not 0 <= item < len(blocks) or item in seen:
+                return None
+            seen.add(item)
+            order.append((blocks[item].key, beat))
+    if not any(beat == "hook" for _, beat in order):
+        return None
+    missing: list[tuple[str, Beat]] = [(b.key, "build") for n, b in enumerate(blocks)
+                                       if n not in seen]
+    cut = next((n for n, (_, beat) in enumerate(order) if beat == "payoff"), len(order))
+    return order[:cut] + missing + order[cut:]
+
+
+def source_arc(blocks: list[Block]) -> list[tuple[str, Beat]]:
+    """The current order: the first block is the hook, the last the payoff."""
+    out: list[tuple[str, Beat]] = []
+    for n, block in enumerate(blocks):
+        beat: Beat = "hook" if n == 0 else "payoff" if n == len(blocks) - 1 else "build"
+        out.append((block.key, beat))
+    return out
+
+
+def arrange(plan: EditPlan, bounds: Bounds, words: list[Word], scenes: list[Segment],
+            arc: list[tuple[str, Beat]]) -> EditPlan:
+    """Segments reordered by block to follow `arc`, each tagged with its beat. Blocks the
+    arc doesn't know (new in a later pass) keep their place in the build. A speech hook
+    that no longer plays first stops being plan.hook."""
+    blocks = plan_blocks(plan, bounds, words, scenes)
+    rank = {key: n for n, (key, _) in enumerate(arc)}
+    beats = dict(arc)
+    build_at = next((n for n, (_, b) in enumerate(arc) if b == "build"), len(arc))
+    ordered = sorted(enumerate(blocks),
+                     key=lambda nb: (rank.get(nb[1].key, build_at), nb[0]))
+    segments: list[Segment] = []
+    for _, block in ordered:
+        beat = beats.get(block.key, "build")
+        segments += [plan.segments[i].model_copy(update={"beat": beat})
+                     for i in block.indices]
+    hook = plan.hook
+    if hook is not None and ordered and ordered[0][1].key != "speech:hook":
+        hook = None
+    return plan.model_copy(update={"segments": segments, "hook": hook})
 
 
 def hook_end(plan: EditPlan) -> int | None:

@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from reelbox.config import load_style
-from reelbox.contracts import EditPlan, StageError, StoryPick, Transcript, Word
+from reelbox.contracts import EditPlan, Segment, StageError, StoryPick, Transcript, Word
 from reelbox.stages.plan import (
     PickError,
     PlanResult,
@@ -22,6 +22,7 @@ from reelbox.timeline import output_duration, to_output
 
 STYLE = load_style(Path("config/style.yaml"))
 PACING, CAPTIONS = STYLE.pacing, STYLE.captions
+ONE = PACING.model_copy(update={"scene_windows": 1})  # one scene per clip
 
 
 def make(
@@ -267,7 +268,7 @@ def _two_talks() -> Transcript:
 
 def test_speechless_clip_is_one_scene_within_the_limits() -> None:
     t = _two_talks()
-    scenes = find_scenes(t, TALK_BOUNDS, PACING)
+    scenes = find_scenes(t, TALK_BOUNDS, ONE)
     assert len(scenes) == 1 and scenes[0].kind == "scene"
     assert scenes[0].duration == pytest.approx(PACING.scene_max_s)
     assert 10.0 < scenes[0].start and scenes[0].end < 30.0  # the middle of the scenery
@@ -321,14 +322,14 @@ def test_a_speechless_clip_keeps_its_steadiest_stretch() -> None:
     # clip 1 (10-30 s) wobbles until 18 s, then holds still
     samples = [ShotSample(t=10 + i / 10, shake=1.0 if i < 80 else 0.02) for i in range(200)]
     shots = Shots(clips=[ClipShots(clip=1, samples=samples)])
-    scenes = find_scenes(t, TALK_BOUNDS, PACING, shots, center_weight=0.05)
+    scenes = find_scenes(t, TALK_BOUNDS, ONE, shots, center_weight=0.05)
     assert len(scenes) == 1 and scenes[0].duration == pytest.approx(PACING.scene_max_s)
     assert scenes[0].start >= 18.0 - 1e-6  # skips the wobble
-    plain = find_scenes(t, TALK_BOUNDS, PACING)  # no shake known: the middle, as before
+    plain = find_scenes(t, TALK_BOUNDS, ONE)  # no shake known: the middle, as before
     assert plain[0].start + plain[0].duration / 2 == pytest.approx(20.0)
     steady = Shots(clips=[ClipShots(clip=1, samples=[ShotSample(t=10 + i / 10, shake=0.02)
                                                      for i in range(200)])])
-    middle = find_scenes(t, TALK_BOUNDS, PACING, steady, center_weight=0.05)
+    middle = find_scenes(t, TALK_BOUNDS, ONE, steady, center_weight=0.05)
     assert middle[0].start + middle[0].duration / 2 == pytest.approx(20.0, abs=0.06)
 
 
@@ -555,7 +556,7 @@ def test_last_caption_holds_into_the_pause_after_it() -> None:
 
 def test_a_slowed_scene_stays_within_scene_max_as_played() -> None:
     t = _two_talks()
-    scenes = find_scenes(t, TALK_BOUNDS, PACING, speeds={1: 0.5})
+    scenes = find_scenes(t, TALK_BOUNDS, ONE, speeds={1: 0.5})
     assert len(scenes) == 1 and scenes[0].speed == 0.5
     assert scenes[0].played == pytest.approx(PACING.scene_max_s)
     assert scenes[0].duration == pytest.approx(PACING.scene_max_s / 2)
@@ -563,3 +564,104 @@ def test_a_slowed_scene_stays_within_scene_max_as_played() -> None:
     result = with_scenes(None, scenes, TALK_BOUNDS, make([], duration=38.0), short)
     assert output_duration(result.plan.segments) == pytest.approx(6.0)
     assert result.plan.segments[0].speed == 0.5  # shrinking keeps the slow motion
+
+
+def test_a_long_speechless_clip_gives_two_highlights_apart_in_source_order() -> None:
+    from reelbox.contracts import ClipShots, Shots, ShotSample
+
+    t = _two_talks()  # clip 1 (10-30 s) is speechless
+    # steady at 12-17 s and 23-29 s, wobbling around them
+    samples = [ShotSample(t=10 + i / 10, shake=0.02 if (20 <= i < 70 or 130 <= i < 190)
+                          else 1.0) for i in range(200)]
+    shots = Shots(clips=[ClipShots(clip=1, samples=samples)])
+    two = PACING.model_copy(update={"scene_windows": 2, "scene_max_s": 5.0})
+    scenes = find_scenes(t, TALK_BOUNDS, two, shots)
+    assert len(scenes) == 2 and scenes[0].end + two.scene_window_gap_s <= scenes[1].start
+    assert scenes[0].start >= 11.9 - 1e-6 and scenes[0].end <= 17.1 + 1e-6  # sample steps
+    assert scenes[1].start >= 22.9 - 1e-6 and scenes[1].end <= 29.1 + 1e-6
+    plain = find_scenes(t, TALK_BOUNDS, two)  # no shake known: middle, then what's left
+    assert len(plain) == 2 and all(s.duration == pytest.approx(5.0) for s in plain)
+    short = [(0.0, 10.0), (10.0, 19.0), (19.0, 38.0)]  # 9 s: one full window, no room left
+    t2 = make([("Snow", 1.0, 1.4), ("fell.", 1.5, 2.0), ("Back", 33.0, 33.4),
+               ("home.", 33.5, 34.0)], duration=38.0)
+    assert len(find_scenes(t2, short, two)) == 1
+
+
+def test_the_length_limit_drops_the_later_window_first() -> None:
+    t = make([], duration=40.0)
+    bounds = [(0.0, 40.0)]
+    three = PACING.model_copy(update={"scene_windows": 3, "scene_max_s": 6.0,
+                                      "max_length_s": 13.0, "scene_min_s": 5.0})
+    scenes = find_scenes(t, bounds, three)
+    assert len(scenes) == 3
+    kept = with_scenes(None, scenes, bounds, t, three).plan.segments
+    assert len(kept) == 2  # shortened in place, the third (latest) left out
+    assert all(w.start >= s.start - 1e-6 and w.end <= s.end + 1e-6
+               for w, s in zip(kept, scenes[:2], strict=True))
+
+
+def _arc_plan() -> tuple[EditPlan, list[tuple[float, float]], Transcript, list[Segment]]:
+    """Scene from clip 0, speech in clip 1 (hook "Wow." moved first), scene from clip 2."""
+    t = make([("Hi", 10.5, 10.8), ("there.", 10.9, 11.3), ("Wow.", 12.0, 12.4)],
+             duration=30.0)
+    bounds = [(0.0, 10.0), (10.0, 20.0), (20.0, 30.0)]
+    scenes = [Segment(start=2.0, end=8.0, kind="scene"),
+              Segment(start=22.0, end=28.0, kind="scene")]
+    hook = Segment(start=11.9, end=12.6)
+    plan = EditPlan(segments=[hook, Segment(start=2.0, end=7.0, kind="scene"),
+                              Segment(start=10.4, end=11.5),
+                              Segment(start=22.0, end=28.0, kind="scene")],
+                    captions=[], hook=hook)
+    return plan, bounds, t, scenes
+
+
+def test_blocks_have_keys_that_survive_shortened_scenes() -> None:
+    from reelbox.stages.plan import plan_blocks
+
+    plan, bounds, t, scenes = _arc_plan()
+    blocks = plan_blocks(plan, bounds, t.words, scenes)
+    assert [b.key for b in blocks] == ["speech:hook", "scene:0", "speech:1:0", "scene:1"]
+    assert blocks[2].text == "Hi there." and blocks[1].seconds == pytest.approx(5.0)
+
+
+def test_arc_reorders_blocks_and_tags_beats() -> None:
+    from reelbox.stages.plan import arrange, plan_blocks, read_arc
+
+    plan, bounds, t, scenes = _arc_plan()
+    blocks = plan_blocks(plan, bounds, t.words, scenes)
+    arc = read_arc({"hook": [3], "build": [1, 2], "payoff": [0]}, blocks)
+    assert arc is not None
+    out = arrange(plan, bounds, t.words, scenes, arc)
+    assert [(s.start, s.beat) for s in out.segments] == [
+        (22.0, "hook"), (2.0, "build"), (10.4, "build"), (11.9, "payoff")]
+    assert out.hook is None  # the speech hook no longer plays first
+    partial = read_arc({"hook": [0], "payoff": [3]}, blocks)  # 1 and 2 left out: build
+    assert partial == [("speech:hook", "hook"), ("scene:0", "build"),
+                       ("speech:1:0", "build"), ("scene:1", "payoff")]
+    kept = arrange(plan, bounds, t.words, scenes, partial)
+    assert kept.hook == plan.hook and kept.segments[0].beat == "hook"
+
+
+@pytest.mark.parametrize("answer", [
+    {"hook": [9], "build": [], "payoff": []},
+    {"hook": [0], "build": [0], "payoff": []},
+    {"hook": [], "build": [0, 1, 2, 3], "payoff": []},
+    {"hook": "0"},
+    {"hook": [True]},
+    None,
+])
+def test_unusable_arc_answers_are_refused(answer: dict[str, object] | None) -> None:
+    from reelbox.stages.plan import plan_blocks, read_arc
+
+    plan, bounds, t, scenes = _arc_plan()
+    assert read_arc(answer, plan_blocks(plan, bounds, t.words, scenes)) is None
+
+
+def test_source_arc_keeps_the_order() -> None:
+    from reelbox.stages.plan import arrange, plan_blocks, source_arc
+
+    plan, bounds, t, scenes = _arc_plan()
+    arc = source_arc(plan_blocks(plan, bounds, t.words, scenes))
+    out = arrange(plan, bounds, t.words, scenes, arc)
+    assert [s.start for s in out.segments] == [s.start for s in plan.segments]
+    assert [s.beat for s in out.segments] == ["hook", "build", "build", "payoff"]

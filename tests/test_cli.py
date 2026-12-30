@@ -627,6 +627,30 @@ def test_three_clips_make_one_reel_of_the_planned_length(
     assert _run(tmp_path, "rerun", job.id, "--from", "frame") == 0
 
 
+def test_story_arc_orders_the_clips_and_is_cached(
+    clips: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    llm = FakeLLM({"hook": [2], "build": [0], "payoff": [1], "reason": "trees first"},
+                  {"hook": [5], "build": [], "payoff": []})
+    monkeypatch.setattr(cli, "make_llm", lambda style: llm)
+    videos = [str(clips["ok"]), str(clips["other"]), str(clips["silent"])]
+    assert _run(tmp_path, "run", *videos, "--brief", "start with the trees") == 0
+    [job] = list_jobs(tmp_path / "jobs")
+    assert llm.calls == 1 and "Creator's brief: start with the trees" in llm.users[0]
+    assert "[2] clip 3" in llm.users[0]
+    plan = _plan(tmp_path, job.id)
+    assert plan.segments[0].kind == "scene" and plan.segments[0].beat == "hook"
+    assert plan.segments[0].start >= 12.0 - 1e-6  # from the silent third clip
+    assert plan.segments[-1].beat == "payoff"
+    assert job.status is JobStatus.DONE and not any("story" in w for w in job.warnings)
+    assert _run(tmp_path, "rerun", job.id, "--from", "plan") == 0
+    assert llm.calls == 1  # cached
+    assert _run(tmp_path, "rerun", job.id, "--from", "plan", "--refresh-llm") == 0
+    job = load_job(tmp_path / "jobs", job.id)
+    assert any("story order didn't fit" in w for w in job.warnings)
+    assert [s.beat for s in _plan(tmp_path, job.id).segments][0] == "hook"
+
+
 def test_watch_makes_one_reel_from_a_subfolder_and_moves_it_to_done(
     clips: dict[str, Path], tmp_path: Path, fake_time: "FakeTime",
 ) -> None:

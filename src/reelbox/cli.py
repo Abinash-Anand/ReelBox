@@ -31,6 +31,7 @@ from reelbox.contracts import (
     JobStatus,
     OutputFormat,
     PacingStyle,
+    Segment,
     Shots,
     StageError,
     StageRecord,
@@ -41,7 +42,7 @@ from reelbox.contracts import (
     Verdicts,
     utc_now,
 )
-from reelbox.llm import LLMClient, LLMError
+from reelbox.llm import LLMClient, LLMError, ask_cached
 from reelbox.stages import frame, ingest, plan, post, render, transcribe
 from reelbox.store import job_dir, list_jobs, load_artifact, load_job, save_artifact, save_job
 from reelbox.timeline import clip_bounds, output_duration, overlaps
@@ -166,11 +167,17 @@ def _stage_plan(job: Job, ctx: StageContext) -> list[str]:
             speech = plan.plan_edit(transcript, pacing, ctx.style.captions)
     target = ctx.style.pacing.max_length_s
     budget = target
+    arc: list[tuple[str, plan.Beat]] | None = None
     for _ in range(LENGTH_PASSES):  # transitions overlap pieces: scenes fill what they take
         full = ctx.style.pacing.model_copy(update={"max_length_s": budget})
         result = plan.with_scenes(speech, scenes, bounds, transcript, full,
                                   ctx.style.captions.min_duration_s, looks)
-        held = plan.hold_short_captions(result.plan, transcript, bounds,
+        if arc is None:  # decided once; later passes only shorten scenes
+            arc, told = _story_arc(folder, result.plan, bounds, transcript, scenes, ctx,
+                                   job.brief, seen)
+            notes += told
+        arranged = plan.arrange(result.plan, bounds, transcript.words, scenes, arc)
+        held = plan.hold_short_captions(arranged, transcript, bounds,
                                         ctx.style.captions.min_duration_s)
         edit = plan.with_look(held, bounds, ctx.style.transitions, ctx.style.graphics,
                               ctx.style.captions.min_duration_s)
@@ -189,6 +196,36 @@ def _stage_plan(job: Job, ctx: StageContext) -> list[str]:
         notes += told
     save_artifact(folder, plan.PLAN_FILE, edit)
     return notes + result.warnings
+
+
+ARC_MIN_BLOCKS = 3  # fewer blocks: nothing to arrange
+
+
+def _story_arc(
+    folder: Path, edit: EditPlan, bounds: list[tuple[float, float]], transcript: Transcript,
+    scenes: list[Segment], ctx: StageContext, brief: str | None, seen: Shots | None,
+) -> tuple[list[tuple[str, plan.Beat]], list[str]]:
+    """Hook -> build -> payoff for the plan's blocks: GWDG's order for the brief (cached in
+    llm/arc.json), else the recording order (with a warning when asking went wrong)."""
+    style = ctx.style
+    blocks = plan.plan_blocks(edit, bounds, transcript.words, scenes)
+    kept = plan.source_arc(blocks)
+    if style.pacing.arc != "llm" or not style.llm.enabled or len(blocks) < ARC_MIN_BLOCKS:
+        return kept, []
+    notes = {c.clip: c.description for c in seen.clips if c.description} if seen else {}
+    system, user = plan.arc_prompt(blocks, brief, notes)
+    try:
+        answer = ask_cached(make_llm(style), folder, plan.ARC_ANSWER, system, user,
+                            style.llm.plan_model, refresh=ctx.refresh_llm)
+    except LLMError as err:
+        return kept, [f"Ordering the story failed ({err}); the recording order is kept."]
+    if answer is None:  # no key: the story pick already said so
+        return kept, []
+    arc = plan.read_arc(answer, blocks)
+    if arc is None:
+        return kept, ["The model's story order didn't fit the clips; the recording order "
+                      "is kept."]
+    return arc, []
 
 
 LENGTH_PASSES = 4  # plan passes to fill the length despite transition overlaps

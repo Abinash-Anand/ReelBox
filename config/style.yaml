@@ -25,6 +25,9 @@ pacing:
   scenes: speechless_clips  # scenery kept: speechless_clips, or clip_edges (also before/after speech)
   scene_min_s: 2.5        # shorter speechless stretches aren't kept as scenes
   scene_max_s: 6.0        # longer ones are trimmed to this (cut only at their ends)
+  scene_windows: 2        # a long speechless clip gives up to this many highlights (steadiest first)
+  scene_window_gap_s: 2.0 # ...at least this far apart in the clip
+  arc: llm                # llm: GWDG orders the blocks hook -> build -> payoff for the brief; source: recording order
   drop_fillers: true
   fillers:
     en: [um, umm, uh, uhh, erm, er, hmm, mm, ah]
