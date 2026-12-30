@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from reelbox.contracts import ClipSet, Job, StageError, Style
 
@@ -22,17 +22,25 @@ def available_moods(style_path: Path | None = None) -> list[str]:
     return sorted(p.stem for p in folder.glob("*.yaml")) if folder.is_dir() else []
 
 
-def _merge(base: dict[str, Any], over: dict[str, Any], mood: str, where: str = "") -> None:
-    """Put `over`'s values into `base`. A key the style guide doesn't have is an error."""
+def _merge(base: dict[str, Any], over: dict[str, Any], mood: str,
+           model: type[BaseModel] | None = Style, where: str = "") -> None:
+    """Put `over`'s values into `base`. A key the style guide's schema doesn't have is an
+    error (a typo); one the file leaves out is added, so an older full copy of style.yaml
+    still takes a mood that sets a newer setting."""
     for key, value in over.items():
         name = f"{where}{key}"
-        if key not in base:
+        field = model.model_fields.get(key) if model is not None else None
+        if model is not None and field is None:
             raise StageError(
                 f"Mood '{mood}' sets '{name}', which the style guide doesn't have.",
                 f"Fix the spelling in {PRESETS_DIR}/{mood}.yaml.",
             )
-        if isinstance(value, dict) and isinstance(base[key], dict):
-            _merge(base[key], value, mood, f"{name}.")
+        inner = field.annotation if field is not None else None
+        nested = inner if isinstance(inner, type) and issubclass(inner, BaseModel) else None
+        if isinstance(value, dict) and (nested is not None or isinstance(base.get(key), dict)):
+            if not isinstance(base.get(key), dict):
+                base[key] = {}
+            _merge(base[key], value, mood, nested, f"{name}.")
         else:
             base[key] = value
 

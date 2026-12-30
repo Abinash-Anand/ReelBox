@@ -179,3 +179,18 @@ def test_motion_ranges_must_be_in_order() -> None:
         MotionStyle.model_validate({**base, "zoom_scale_min": 1.2, "zoom_scale_max": 1.1})
     with pytest.raises(ValidationError):
         MotionStyle.model_validate({**base, "drift_scale_min": 1.06, "drift_scale_max": 1.03})
+
+
+def test_older_full_style_copy_takes_a_mood_with_newer_settings(tmp_path: Path) -> None:
+    import shutil
+
+    shutil.copytree(Path("config/presets"), tmp_path / "presets")
+    shutil.copytree(Path("config/luts"), tmp_path / "luts")
+    shutil.copytree(Path("config/fonts"), tmp_path / "fonts")
+    shutil.copytree(Path("config/models"), tmp_path / "models")
+    text = Path("config/style.yaml").read_text(encoding="utf-8")
+    old = "\n".join(line for line in text.splitlines()
+                    if not line.lstrip().startswith(("lut:", "lut_strength:", "grain:")))
+    (tmp_path / "style.yaml").write_text(old, encoding="utf-8")
+    style = load_style(tmp_path / "style.yaml", mood="calm")
+    assert style.grade.lut == str(tmp_path / "luts" / "calm.cube") and style.grade.grain == 4
