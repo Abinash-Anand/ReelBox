@@ -20,13 +20,13 @@ from reelbox.contracts import (
     StageError,
     Zoom,
 )
+from reelbox.cues import plan_zooms
 from reelbox.geometry import crop_at
 from reelbox.stages.frame import (
     Face,
     center_crop,
     plan_framing,
     plan_job_framing,
-    plan_zooms,
     smooth_path,
     stabilize_clips,
     steady_pairs,

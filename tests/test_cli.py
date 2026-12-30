@@ -19,6 +19,7 @@ def fake_whisper(monkeypatch: pytest.MonkeyPatch) -> FakeTranscriber:
     monkeypatch.setattr(cli, "make_face_detector", lambda style: None)
     monkeypatch.setattr(cli, "make_llm", lambda style: None)  # never call a real API
     monkeypatch.setattr(cli, "make_proofreader", lambda style: None)
+    monkeypatch.setattr(cli, "make_director", lambda style: None)
     monkeypatch.setattr(cli, "make_vision", lambda style: None)
     monkeypatch.setattr(cli, "make_writer", lambda style: None)
     return fake
@@ -228,6 +229,10 @@ def test_llm_hook_goes_first_and_its_answer_is_reused(
     plan = _plan(tmp_path, job.id)
     assert plan.source == "llm" and plan.hook is not None and plan.hook.start > 3.0
     assert plan.segments[0].start == plan.hook.start
+    assert plan.cues is not None and any(c.kind == "zoom_punch" for c in plan.cues)
+    ass = (tmp_path / "jobs" / job.id / "captions.ass").read_text(encoding="utf-8")
+    pops = [c.text for c in plan.cues if c.kind == "keyword_pop"]
+    assert all(p in ass for p in pops)
     assert (tmp_path / "jobs" / job.id / "llm_pick.json").is_file()
     assert job.warnings == []
     kit = PostKit.model_validate_json((tmp_path / "jobs" / job.id / "post.json").read_text())
@@ -631,12 +636,13 @@ def test_story_arc_orders_the_clips_and_is_cached(
     clips: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     llm = FakeLLM({"hook": [2], "build": [0], "payoff": [1], "reason": "trees first"},
-                  {"hook": [5], "build": [], "payoff": []})
-    monkeypatch.setattr(cli, "make_llm", lambda style: llm)
+                  {"pops": [], "cards": []},  # on-screen words: none
+                  {"hook": [5], "build": [], "payoff": []}, {"pops": [], "cards": []})
+    monkeypatch.setattr(cli, "make_director", lambda style: llm)
     videos = [str(clips["ok"]), str(clips["other"]), str(clips["silent"])]
     assert _run(tmp_path, "run", *videos, "--brief", "start with the trees") == 0
     [job] = list_jobs(tmp_path / "jobs")
-    assert llm.calls == 1 and "Creator's brief: start with the trees" in llm.users[0]
+    assert llm.calls == 2 and "Creator's brief: start with the trees" in llm.users[0]
     assert "[2] clip 3" in llm.users[0]
     plan = _plan(tmp_path, job.id)
     assert plan.segments[0].kind == "scene" and plan.segments[0].beat == "hook"
@@ -644,7 +650,7 @@ def test_story_arc_orders_the_clips_and_is_cached(
     assert plan.segments[-1].beat == "payoff"
     assert job.status is JobStatus.DONE and not any("story" in w for w in job.warnings)
     assert _run(tmp_path, "rerun", job.id, "--from", "plan") == 0
-    assert llm.calls == 1  # cached
+    assert llm.calls == 2  # cached
     assert _run(tmp_path, "rerun", job.id, "--from", "plan", "--refresh-llm") == 0
     job = load_job(tmp_path / "jobs", job.id)
     assert any("story order didn't fit" in w for w in job.warnings)

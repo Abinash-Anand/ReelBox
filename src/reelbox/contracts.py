@@ -515,6 +515,25 @@ class GradeStyle(BaseModel):
     grain: float = Field(default=0.0, ge=0.0, le=20.0)  # temporal luma grain; 3 = subtle
 
 
+class CueStyle(BaseModel):
+    """Motion-graphic cues (SPEC 37): keyword pops and stat cards, drawn in the safe zone."""
+
+    enabled: bool = True
+    llm: bool = True  # GWDG picks the pop words and cards (rules when it can't)
+    pops_per_min: float = Field(default=3.0, ge=0)  # 0 turns keyword pops off
+    pop_s: float = Field(default=1.0, gt=0)
+    pop_gap_s: float = Field(default=4.0, ge=0)  # output seconds between pops at least
+    pop_font_size: int = Field(default=120, ge=20)
+    pop_y: float = Field(default=0.30, ge=0, le=1)  # pop centre: share down the safe zone
+    cards_max: int = Field(default=2, ge=0)
+    card_s: float = Field(default=2.0, gt=0)
+    card_font_size: int = Field(default=72, ge=20)
+    card_y: float = Field(default=0.06, ge=0, le=1)  # card top: share down the safe zone
+    card_box_color: str = "#111111"
+    card_box_opacity: float = Field(default=0.7, ge=0, le=1)
+    ramp_s: float = Field(default=0.6, ge=0)  # speed ramp into slow motion
+
+
 class StabilizeStyle(BaseModel):
     """Shaky scenery is steadied with vid.stab (SPEC 32): only used centre-crop clips, never
     face-tracked ones (steadying a selfie makes the face swim)."""
@@ -581,6 +600,7 @@ class Style(BaseModel):
     color: ColorStyle = Field(default_factory=ColorStyle)
     shots: ShotStyle = Field(default_factory=ShotStyle)
     stabilize: StabilizeStyle = Field(default_factory=StabilizeStyle)
+    cues: CueStyle = Field(default_factory=CueStyle)
     broll: BrollStyle = Field(default_factory=BrollStyle)
     post: PostStyle = Field(default_factory=PostStyle)
     proofread: ProofreadStyle = Field(default_factory=ProofreadStyle)
@@ -683,6 +703,29 @@ class Accent(BaseModel):
     word: int = Field(ge=0)
 
 
+CueKind = Literal["zoom_punch", "keyword_pop", "stat_card", "broll_cut", "speed_ramp"]
+
+
+class Cue(BaseModel):
+    """A motion-graphic cue from start to end (joined source seconds), anchored to a word
+    (`word`, Transcript index) or a scene start."""
+
+    kind: CueKind
+    start: float = Field(ge=0)
+    end: float = Field(ge=0)
+    word: int | None = None
+    text: str = ""  # keyword_pop: the word; stat_card: the card; broll_cut: what it shows
+    scale: float = Field(default=1.0, ge=1)  # zoom_punch
+    speed: float = Field(default=1.0, gt=0, le=1)  # speed_ramp: the slow speed it reaches
+    ramp_s: float = Field(default=0.0, ge=0)  # zoom_punch / speed_ramp: easing in
+
+    @model_validator(mode="after")
+    def _positive(self) -> Cue:
+        if self.end <= self.start:
+            raise ValueError(f"cue ends ({self.end}) at or before it starts ({self.start})")
+        return self
+
+
 class EditPlan(BaseModel):
     """Stored as jobs/<id>/edit_plan.json. Segments are in output order."""
 
@@ -695,6 +738,7 @@ class EditPlan(BaseModel):
     emphasis: list[int] = Field(default_factory=list)  # key-point caption chunks, by index
     accents: list[Accent] = Field(default_factory=list)
     broll: list[BrollShot] = Field(default_factory=list)
+    cues: list[Cue] | None = None  # None: planned before cues existed
 
     @property
     def duration(self) -> float:

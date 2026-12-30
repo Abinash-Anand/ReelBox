@@ -17,7 +17,6 @@ from numpy.typing import NDArray
 
 from reelbox import media
 from reelbox.contracts import (
-    CaptionChunk,
     CropBox,
     Drift,
     EditPlan,
@@ -36,14 +35,14 @@ from reelbox.contracts import (
     StageError,
     Zoom,
 )
+from reelbox.cues import zooms_of
 from reelbox.shots import camera_shake
-from reelbox.timeline import Bounds, piece_starts, to_output
+from reelbox.timeline import Bounds, piece_starts
 
 FRAMING_FILE = "framing.json"
 STAB_DIR = "stab"  # vid.stab motion files, one per steadied clip
 TARGET_W, TARGET_H = 9, 16
 DETECT_WIDTH = 640
-SENTENCE_END = (".", "!", "?", "…")
 
 
 @dataclass(frozen=True)
@@ -194,40 +193,6 @@ def size_scale(sizes: list[float], crop: CropBox, style: FramingStyle) -> float:
         return 1.0
     share = statistics.median(sizes) / crop.height
     return min(max(1.0, style.min_face_share / share), style.max_scale)
-
-
-def _sentence_starts(chunks: list[CaptionChunk]) -> list[int]:
-    starts = [0] if chunks else []
-    for g in range(1, len(chunks)):
-        if chunks[g - 1].lines[-1].rstrip("\"'”“»)]").endswith(SENTENCE_END):
-            starts.append(g)
-    return starts
-
-
-def plan_zooms(plan: EditPlan, motion: MotionStyle) -> list[Zoom]:
-    """A punch-in at new sentences, at most one per zoom_every_s output seconds: the bigger
-    zoom_scale_max on key points (plan.emphasis), zoom_scale_min elsewhere."""
-    if motion.zoom_scale_max <= 1.0 or not plan.captions:
-        return []
-    key = set(plan.emphasis)
-    zooms: list[Zoom] = []
-    last_out = -motion.zoom_every_s
-    chunks = plan.captions
-    for g in _sentence_starts(chunks):
-        scale = motion.zoom_scale_max if g in key else motion.zoom_scale_min
-        start = chunks[g].start
-        start_out = to_output(plan.segments, start)
-        if scale <= 1.0 or start_out - last_out < motion.zoom_every_s:
-            continue
-        end = chunks[g].end
-        for c in chunks[g:]:
-            end = c.end
-            held = to_output(plan.segments, end, not_before=start_out) - start_out
-            if held >= motion.zoom_hold_s or c.lines[-1].endswith(SENTENCE_END):
-                break
-        zooms.append(Zoom(start=start, end=end, scale=scale, ramp_s=motion.zoom_ramp_s))
-        last_out = start_out
-    return zooms
 
 
 def _bounce(t: float, low: float, high: float, speed: float, rising: bool) -> float:
@@ -429,7 +394,7 @@ def plan_job_framing(
     """Frame each clip on its own: the face where one is clear, else a steady centre crop.
     Clips the plan doesn't use get a centre crop without looking for faces. `motion` adds
     punch-ins and drifts (none without it)."""
-    zooms = plan_zooms(plan, motion) if motion else []
+    zooms = zooms_of(plan, motion) if motion else []
     framings: list[Framing] = []
     warnings: list[str] = []
     for k, clip in enumerate(clips):

@@ -23,6 +23,7 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli, "make_face_detector", lambda style: None)
     monkeypatch.setattr(cli, "make_llm", lambda style: None)
     monkeypatch.setattr(cli, "make_proofreader", lambda style: None)
+    monkeypatch.setattr(cli, "make_director", lambda style: None)
     monkeypatch.setattr(cli, "make_vision", lambda style: None)
     monkeypatch.setattr(cli, "make_writer", lambda style: None)
 

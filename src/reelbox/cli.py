@@ -13,7 +13,7 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
-from reelbox import broll, evaluate, proofread, shots
+from reelbox import broll, cues, evaluate, proofread, shots
 from reelbox.config import (
     job_style,
     load_clip_set,
@@ -79,6 +79,11 @@ def make_face_detector(style: Style) -> frame.FaceDetector | None:
 
 def make_llm(style: Style) -> LLMClient | None:
     """Tests replace this; None means no API key is set."""
+    return LLMClient.from_env(style.llm)
+
+
+def make_director(style: Style) -> LLMClient | None:
+    """The client that orders the story arc and picks on-screen words (tests replace it)."""
     return LLMClient.from_env(style.llm)
 
 
@@ -194,8 +199,34 @@ def _stage_plan(job: Job, ctx: StageContext) -> list[str]:
             make_llm(ctx.style), ctx.refresh_llm)
         edit = edit.model_copy(update={"broll": overlays})
         notes += told
+    picks, told = _cue_picks(folder, edit, transcript, ctx)
+    notes += told
+    edit = edit.model_copy(update={"cues": cues.plan_cues(
+        edit, transcript, ctx.style.motion, ctx.style.cues, picks)})
     save_artifact(folder, plan.PLAN_FILE, edit)
     return notes + result.warnings
+
+
+def _cue_picks(folder: Path, edit: EditPlan, transcript: Transcript, ctx: StageContext,
+               ) -> tuple[tuple[list[int], list[tuple[int, str]]] | None, list[str]]:
+    """GWDG's keyword pops and stat cards (llm/cues.json), or None for the rules."""
+    style = ctx.style
+    if not (style.cues.enabled and style.cues.llm and style.llm.enabled) or \
+            not cues.kept_words(edit, transcript):
+        return None, []
+    minutes = sum(s.played for s in edit.segments) / 60
+    system, user = cues.cue_prompt(edit, transcript, style.cues, minutes)
+    try:
+        answer = ask_cached(make_director(style), folder, cues.CUES_ANSWER, system, user,
+                            style.llm.plan_model, refresh=ctx.refresh_llm)
+    except LLMError as err:
+        return None, [f"Picking the on-screen words failed ({err}); the rules picked them."]
+    if answer is None:
+        return None, []
+    picks = cues.read_cue_answer(answer, edit, transcript)
+    if picks is None:
+        return None, ["The model's on-screen words didn't fit; the rules picked them."]
+    return picks, []
 
 
 ARC_MIN_BLOCKS = 3  # fewer blocks: nothing to arrange
@@ -215,7 +246,7 @@ def _story_arc(
     notes = {c.clip: c.description for c in seen.clips if c.description} if seen else {}
     system, user = plan.arc_prompt(blocks, brief, notes)
     try:
-        answer = ask_cached(make_llm(style), folder, plan.ARC_ANSWER, system, user,
+        answer = ask_cached(make_director(style), folder, plan.ARC_ANSWER, system, user,
                             style.llm.plan_model, refresh=ctx.refresh_llm)
     except LLMError as err:
         return kept, [f"Ordering the story failed ({err}); the recording order is kept."]

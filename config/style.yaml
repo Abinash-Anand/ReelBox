@@ -148,6 +148,25 @@ grade:
   lut_strength: 1.0   # 0..1: mix the LUT with the ungraded picture
   grain: 0            # film grain on luma, new every frame; x264 wipes out less than 4, 4 subtle, 6 visible (costs bitrate); 0 = off
 
+# Motion-graphic cues the plan stage adds (edit_plan.json "cues"). Zoom punches come from
+# motion: above. Keyword pops (one big word of a key point) and stat cards (a spoken number
+# with its unit) are drawn in the safe zone; GWDG picks them when it can, else the rules.
+cues:
+  enabled: true
+  llm: true
+  pops_per_min: 3       # 0 = no keyword pops
+  pop_s: 1.0
+  pop_gap_s: 4.0        # at least this far apart
+  pop_font_size: 120
+  pop_y: 0.30           # pop centre, share down the safe zone
+  cards_max: 2          # 0 = no stat cards
+  card_s: 2.0
+  card_font_size: 72
+  card_y: 0.06          # card top, share down the safe zone
+  card_box_color: "#111111"
+  card_box_opacity: 0.7
+  ramp_s: 0.6           # slow-motion scenes ease into their slow speed (compositor)
+
 # Shaky scenery is steadied (vid.stab, two passes): only centre-crop clips the plan uses, never
 # face-tracked ones. The frame stage measures shake and saves the camera motion in jobs/<id>/stab/.
 stabilize:

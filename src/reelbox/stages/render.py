@@ -19,6 +19,7 @@ from reelbox.contracts import (
     CaptionChunk,
     CaptionStyle,
     CropBox,
+    Cue,
     EditPlan,
     EncodeStyle,
     Framing,
@@ -297,6 +298,77 @@ def caption_word_times(
     return out
 
 
+@dataclass(frozen=True)
+class CueEvent:
+    """A keyword pop or stat card in output seconds."""
+
+    kind: str
+    start: float
+    end: float
+    text: str
+
+
+def cue_events_of(cues: list[Cue], segments: list[Segment], shift: list[float] | None,
+                  title_end: float = 0.0) -> list[CueEvent]:
+    """The plan's pops and cards in output time, none while the title card shows."""
+    out = []
+    for cue in cues:
+        if cue.kind not in ("keyword_pop", "stat_card") or not cue.text:
+            continue
+        a = to_output(segments, cue.start, overlaps=shift)
+        b = to_output(segments, cue.end, not_before=a, overlaps=shift)
+        if b > a and a >= title_end:
+            out.append(CueEvent(cue.kind, a, b, cue.text))
+    return out
+
+
+def cue_events(overlays: list[CueEvent], style: Style) -> list[str]:
+    """ASS events for keyword pops (big word, scale-in) and stat cards (text on a rounded
+    dark box near the top), all inside the safe zone."""
+    cues, cap = style.cues, style.captions
+    zone = safe_box(style.safe_zone)
+    x = round((zone.left + zone.right) / 2)
+    width = zone.right - zone.left
+    accent = _ass_color(style.graphics.accent_color)
+    events = []
+    for ev in overlays:
+        span = f"{_ass_time(ev.start)},{_ass_time(ev.end)}"
+        text = _ass_text(ev.text)
+        if ev.kind == "keyword_pop":
+            y = round(zone.top + (zone.bottom - zone.top) * cues.pop_y)
+            # Shrink a long word so it fits the safe zone (about 0.6 em per character).
+            size = min(cues.pop_font_size, int(width / max(1, 0.6 * len(text))))
+            fade = min(120, round((ev.end - ev.start) * 250))
+            events.append(
+                f"Dialogue: 3,{span},Caption,,0,0,0,,"
+                f"{{\\an5\\pos({x},{y})\\fs{size}\\1c{accent}&\\bord{cap.outline_px}"
+                f"\\fscx60\\fscy60\\t(0,140,\\fscx112\\fscy112)\\t(140,240,\\fscx100\\fscy100)"
+                f"\\fad({fade},{fade})}}{text}"
+            )
+        else:
+            top = round(zone.top + (zone.bottom - zone.top) * cues.card_y)
+            size = min(cues.card_font_size, int(width * 0.9 / max(1, 0.6 * len(text))))
+            w = min(width, round(0.6 * size * len(text) + size))
+            h = round(size * 1.5)
+            alpha = f"&H{round((1 - cues.card_box_opacity) * 255):02X}&"
+            left = round(x - w / 2)
+            r = round(h / 4)
+            box = (f"m {r} 0 l {w - r} 0 b {w} 0 {w} 0 {w} {r} l {w} {h - r} "
+                   f"b {w} {h} {w} {h} {w - r} {h} l {r} {h} b 0 {h} 0 {h} 0 {h - r} "
+                   f"l 0 {r} b 0 0 0 0 {r} 0")
+            events.append(
+                f"Dialogue: 3,{span},Caption,,0,0,0,,"
+                f"{{\\an7\\pos({left},{top})\\bord0\\shad0\\1c{_ass_color(cues.card_box_color)}&"
+                f"\\1a{alpha}\\fad(150,150)\\p1}}{box}{{\\p0}}"
+            )
+            events.append(
+                f"Dialogue: 4,{span},Caption,,0,0,0,,"
+                f"{{\\an5\\pos({x},{top + h // 2})\\fs{size}\\bord0\\shad0"
+                f"\\fad(150,150)}}{text}"
+            )
+    return events
+
+
 def write_ass(
     layouts: list[CaptionLayout],
     style: Style,
@@ -306,9 +378,11 @@ def write_ass(
     emphasis: set[int] | frozenset[int] = frozenset(),
     accents: list[Accent] | None = None,
     word_times: dict[int, list[float]] | None = None,
+    overlays: list[CueEvent] | None = None,
 ) -> Path:
     """The captions (one event per spoken word when `word_times`, output seconds per caption
-    word, is given and highlighting is on), callouts and the title card as an ASS file."""
+    word, is given and highlighting is on), callouts, keyword pops and stat cards
+    (`overlays`) and the title card as an ASS file."""
     cap, gfx = style.captions, style.graphics
     zone = safe_box(style.safe_zone)
     margin_v = round(CANVAS_H - zone.bottom + cap.outline_px + cap.shadow_px)
@@ -370,6 +444,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 f"{{\\an7\\pos({bar.left:.0f},{bar.top:.0f})\\bord0\\shad0"
                 f"\\1c{accent_color}&\\p1}}m 0 0 l {w} 0 {w} {h} 0 {h}{{\\p0}}"
             )
+    events += cue_events(overlays or [], style)
     if title is not None:
         center_x = round((title.box.left + title.box.right) / 2)
         text = r"\N".join(title.lines)
@@ -659,9 +734,12 @@ def render(
         warnings.append(f"The colour LUT {Path(lut).name} was not found, so the grade's "
                         "contrast, saturation and warmth were used instead.")
     title_card = layout_title(title, style) if title else None
+    overlays = cue_events_of(plan.cues or [], segments, shift,
+                             title_card.end if title_card else 0.0)
     write_ass(layouts, style, job_dir / CAPTIONS_FILE, title=title_card,
               emphasis=set(plan.emphasis), accents=accents,
-              word_times=caption_word_times(plan.captions, layouts, segments, shift))
+              word_times=caption_word_times(plan.captions, layouts, segments, shift),
+              overlays=overlays)
     fonts = job_dir / FONTS_DIR
     fonts.mkdir(parents=True, exist_ok=True)
     shutil.copy2(font_path(style), fonts / font_path(style).name)
