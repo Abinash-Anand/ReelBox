@@ -9,11 +9,19 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
 from reelbox import broll, evaluate, proofread, shots
-from reelbox.config import job_style, load_clip_set, load_style
+from reelbox.config import (
+    job_style,
+    load_clip_set,
+    load_style,
+    merge_patch,
+    parse_override,
+    read_patch,
+)
 from reelbox.contracts import (
     CachedPick,
     EditPlan,
@@ -389,9 +397,22 @@ def _report(job: Job) -> int:
     return 1
 
 
-def _context(args: argparse.Namespace, mood: str | None) -> StageContext:
+def style_patch(args: argparse.Namespace, kept: dict[str, Any] | None = None
+                ) -> dict[str, Any]:
+    """A job's style patch: what it kept, then --job-config, then each --override."""
+    patch = dict(kept or {})
+    if getattr(args, "job_config", None):
+        patch = merge_patch(patch, read_patch(args.job_config))
+    for text in getattr(args, "override", None) or []:
+        patch = merge_patch(patch, parse_override(text))
+    return patch
+
+
+def _context(args: argparse.Namespace, mood: str | None,
+             patch: dict[str, Any] | None = None) -> StageContext:
     ctx = StageContext(
-        jobs_root=args.jobs_dir, style=load_style(args.style, mood), out_dir=args.out_dir,
+        jobs_root=args.jobs_dir, style=load_style(args.style, mood, patch),
+        out_dir=args.out_dir,
         preview=getattr(args, "preview", False),
         refresh_llm=getattr(args, "refresh_llm", False),
         resolution=getattr(args, "resolution", None),
@@ -484,19 +505,25 @@ def make_reel(video: Path | list[Path], args: argparse.Namespace, new_version: b
     Shared by `run` and `watch`."""
     jobs_root: Path = args.jobs_dir
     try:
-        ctx = _context(args, args.mood)
+        patch = style_patch(args)
+        ctx = _context(args, args.mood, patch)
         result = ingest.create_job(video, jobs_root, new_version=new_version, name=name)
-        if result.resumed and args.mood is None and result.job.mood:
-            ctx = _context(args, result.job.mood)  # an unfinished job keeps its mood
+        if result.resumed:  # an unfinished job keeps its mood and overrides
+            patch = style_patch(args, result.job.style_patch)
+            ctx = _context(args, args.mood or result.job.mood, patch)
     except StageError as err:
         print(f"Can't start: {err}", file=sys.stderr)
         return 1
     done = result.duplicate_of
     if done is not None and done.output and done.output.kind == "preview" and not ctx.preview:
-        if args.mood is None and done.mood:
-            ctx = _context(args, done.mood)  # the final matches the preview's mood
-        same_mood = ctx.style.mood == done.mood
-        done.mood = ctx.style.mood
+        patch = style_patch(args, done.style_patch)
+        try:  # the final matches the preview's mood and overrides
+            ctx = _context(args, args.mood or done.mood, patch)
+        except StageError as err:
+            print(f"Can't start: {err}", file=sys.stderr)
+            return 1
+        same_mood = ctx.style.mood == done.mood and patch == done.style_patch
+        done.mood, done.style_patch = ctx.style.mood, patch
         _job_options(done, args)
         if _should_ask(ctx, watching) and not _ask_format(ctx):
             return 130
@@ -512,7 +539,7 @@ def make_reel(video: Path | list[Path], args: argparse.Namespace, new_version: b
             print(f"  For the {args.mood} mood: "
                   f"reelbox --mood {args.mood} run --new-version <video>")
         return 0
-    result.job.mood = ctx.style.mood
+    result.job.mood, result.job.style_patch = ctx.style.mood, patch
     _job_options(result.job, args)
     if _should_ask(ctx, watching) and not _ask_format(ctx):
         return 130
@@ -568,7 +595,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
         print(f"Can't watch {folder}: it isn't a folder.", file=sys.stderr)
         return 1
     try:
-        settings = _context(args, args.mood).style.watch  # checks --resolution/--fps too
+        settings = _context(args, args.mood, style_patch(args)).style.watch  # checks flags
     except StageError as err:
         print(f"Can't start: {err}", file=sys.stderr)
         return 1
@@ -614,7 +641,8 @@ def cmd_rerun(args: argparse.Namespace) -> int:
         print(f"No job called {args.job_id}. List jobs with: reelbox status", file=sys.stderr)
         return 1
     try:
-        ctx = _context(args, args.mood or job.mood)  # a rerun keeps the job's mood
+        patch = style_patch(args, job.style_patch)  # new overrides go on top of the job's
+        ctx = _context(args, args.mood or job.mood, patch)  # a rerun keeps the job's mood
     except StageError as err:
         print(f"Can't start: {err}", file=sys.stderr)
         return 1
@@ -622,7 +650,9 @@ def cmd_rerun(args: argparse.Namespace) -> int:
         print(f"Switching {job.id} to the {args.mood} mood.")
         if args.from_stage in ("frame", "render"):
             print("  Pacing and captions change only from the plan stage: --from plan")
-    job.mood = ctx.style.mood
+    if patch != job.style_patch:
+        print(f"Style overrides for {job.id}: {patch}")
+    job.mood, job.style_patch = ctx.style.mood, patch
     changes_plan = any(getattr(args, k, None) is not None for k in ("length", "brief", "broll"))
     _job_options(job, args)
     if changes_plan and args.from_stage in ("frame", "render"):
@@ -667,7 +697,8 @@ def _score(job_id: str, jobs_root: Path, args: argparse.Namespace, label: str,
         job = load_job(jobs_root, job_id)
     except FileNotFoundError:
         raise StageError(f"No job called {job_id}.", "List jobs with: reelbox status") from None
-    style = job_style(load_style(args.style, args.mood or job.mood), job)
+    style = job_style(load_style(args.style, args.mood or job.mood,
+                                 style_patch(args, job.style_patch)), job)
     folder = job_dir(jobs_root, job.id)
     report = evaluate.evaluate(job, folder, style, label)
     evaluate.save_report(folder, report)
@@ -693,7 +724,9 @@ def _eval_one(args: argparse.Namespace, label: str) -> int:
           f"({report.kind}, style {report.style_digest[:12]}).")
     if args.against:
         before = evaluate.load_report(folder, args.against)
-        style = load_style(args.style, args.mood or load_job(jobs_root, report.job_id).mood)
+        kept = load_job(jobs_root, report.job_id)
+        style = load_style(args.style, args.mood or kept.mood,
+                           style_patch(args, kept.style_patch))
         rows = evaluate.compare(before, report, style.eval.same_within)
         print(f"  {'':<24}{args.against:>12}{label:>16}")
         for row in rows:
@@ -757,7 +790,7 @@ def cmd_verdict(args: argparse.Namespace) -> int:
     jobs_root: Path = args.jobs_dir
     try:
         job = load_job(jobs_root, args.job_id)
-        style = job_style(load_style(args.style, job.mood), job)
+        style = job_style(load_style(args.style, job.mood, job.style_patch), job)
     except FileNotFoundError:
         print(f"No job called {args.job_id}. List jobs with: reelbox status", file=sys.stderr)
         return 1
@@ -797,6 +830,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mood", default=None,
                         help="preset from config/presets/, e.g. crisp or calm "
                              "(default: the plain style guide; rerun keeps the job's mood)")
+    parser.add_argument("--override", action="append", default=None, metavar="KEY=VALUE",
+                        help="change one style setting for this job, e.g. "
+                             "pacing.scene_max_s=14 (repeatable; the job keeps it)")
+    parser.add_argument("--job-config", type=Path, default=None, metavar="PATCH.yaml",
+                        help="a partial style file for this job (the job keeps it)")
     sub = parser.add_subparsers(dest="command", required=True)
 
     run = sub.add_parser("run", help="make a Reel from a recording")

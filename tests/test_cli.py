@@ -344,6 +344,37 @@ def test_mood_is_used_kept_on_rerun_and_switchable(
     assert "--mood crisp run --new-version" in capsys.readouterr().out
 
 
+def test_style_overrides_are_kept_by_the_job_and_added_to_on_rerun(
+    clips: dict[str, Path], tmp_path: Path, fake_whisper: FakeTranscriber,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake_whisper.words = PAUSED
+    patch = tmp_path / "patch.yaml"
+    patch.write_text("pacing:\n  max_pause_ms: 200\ngraphics:\n  title_font_size: 80\n")
+    assert _run(tmp_path, "--job-config", str(patch), "--override", "pacing.max_pause_ms=150",
+                "run", str(clips["ok"])) == 0
+    [job] = list_jobs(tmp_path / "jobs")
+    assert job.style_patch == {"pacing": {"max_pause_ms": 150},
+                               "graphics": {"title_font_size": 80}}
+    tight = _plan(tmp_path, job.id).duration
+    assert _run(tmp_path, "--override", "pacing.max_pause_ms=2000",
+                "rerun", job.id, "--from", "plan") == 0
+    kept = load_job(tmp_path / "jobs", job.id).style_patch
+    assert kept == {"pacing": {"max_pause_ms": 2000}, "graphics": {"title_font_size": 80}}
+    assert _plan(tmp_path, job.id).duration > tight + 0.3  # the long pause is kept now
+    assert "Style overrides for" in capsys.readouterr().out
+
+
+def test_bad_override_stops_before_any_job(
+    clips: dict[str, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run(tmp_path, "--override", "pacing.max_pase_ms=1", "run", str(clips["ok"])) == 1
+    assert "pacing.max_pase_ms" in capsys.readouterr().err
+    assert _run(tmp_path, "--override", "pacing.max_pause_ms=-5", "run", str(clips["ok"])) == 1
+    assert _run(tmp_path, "--override", "nonsense", "run", str(clips["ok"])) == 1
+    assert list_jobs(tmp_path / "jobs") == []
+
+
 def test_unknown_mood_stops_before_any_job(
     clips: dict[str, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

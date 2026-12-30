@@ -110,6 +110,7 @@ class Job(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     output: Output | None = None
     mood: str | None = None  # preset from config/presets/; None = the plain style guide
+    style_patch: dict[str, Any] = Field(default_factory=dict)  # --override/--job-config
     title: str | None = None  # title card text (--title); None = no title card
     length_s: float | None = Field(default=None, gt=0)  # --length: replaces pacing.max_length_s
     brief: str | None = None  # --brief: what to focus on and the vibe, given to the story model

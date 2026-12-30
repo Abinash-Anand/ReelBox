@@ -194,3 +194,25 @@ def test_older_full_style_copy_takes_a_mood_with_newer_settings(tmp_path: Path) 
     (tmp_path / "style.yaml").write_text(old, encoding="utf-8")
     style = load_style(tmp_path / "style.yaml", mood="calm")
     assert style.grade.lut == str(tmp_path / "luts" / "calm.cube") and style.grade.grain == 4
+
+
+def test_overrides_parse_as_yaml_and_merge_over_the_mood() -> None:
+    from reelbox.config import merge_patch, parse_override
+
+    assert parse_override("pacing.scene_max_s=14") == {"pacing": {"scene_max_s": 14}}
+    assert parse_override("captions.uppercase=false") == {"captions": {"uppercase": False}}
+    assert parse_override("grade.lut=luts/x.cube") == {"grade": {"lut": "luts/x.cube"}}
+    patch = merge_patch(parse_override("pacing.scene_max_s=14"),
+                        parse_override("pacing.scene_min_s=3"))
+    assert patch == {"pacing": {"scene_max_s": 14, "scene_min_s": 3}}
+    style = load_style(mood="calm", patch={**patch, "grade": {"grain": 0}})
+    calm = load_style(mood="calm")
+    assert (style.pacing.scene_max_s, style.pacing.scene_min_s) == (14, 3)
+    assert style.grade.grain == 0 and style.grade.temperature == calm.grade.temperature
+    for bad in ("nokey", "=3", "a..b=1"):
+        with pytest.raises(StageError):
+            parse_override(bad)
+    with pytest.raises(StageError, match="override sets .pacing.nope."):
+        load_style(patch={"pacing": {"nope": 1}})
+    with pytest.raises(StageError, match="the job's overrides has a problem"):
+        load_style(patch={"pacing": {"scene_max_s": "long"}})

@@ -25,6 +25,12 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 ## In scope (upgrade Phase 1, started 2026-12-30 at the user's request)
 - Visual quality and pre-processing (`docs/features/visual-quality.md`): delivery in bt709 limited range, HDR (PQ/HLG) to SDR tone mapping, `.cube` LUT grades per mood with subtle film grain, two-pass stabilisation of shaky centre-crop clips, framing that keeps two people in shot.
 
+## In scope (upgrade Phase 2, started 2026-12-30 at the user's request)
+- Visual Edit Director (`docs/features/edit-director.md`): per-job style overrides, several highlight windows per speechless clip, hook -> build -> payoff order for the brief, structured motion-graphic cues (zoom punches, keyword pops, stat cards, b-roll cuts, speed ramps).
+
+## In scope (upgrade Phase 3, started 2026-12-30 at the user's request)
+- Remotion compositor (`docs/features/compositor.md`): ffmpeg prepares clips and masters the audio; a Remotion project in `compositor/` draws camera moves, kinetic captions, cue overlays and transitions.
+
 ## Out of scope (ask before adding)
 - GUI or web UI, cloud hosting, uploading to Instagram, multi-camera sync, music, sound effects. (Colour grading and b-roll moved in with the polishing phases in `docs/TASKLIST.md`.)
 
@@ -62,6 +68,10 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 31. A mood with `grade.lut` grades through that `.cube` file (`lut3d`, mixed by `grade.lut_strength`) instead of `eq`/`colortemperature`; a missing file warns and falls back to `eq`. `grade.grain` adds temporal grain after the grade and before captions and graphics.
 32. With `stabilize.enabled`, a used centre-crop clip whose kept stretch shakes more than `stabilize.shake_threshold` is stabilised with two-pass vid.stab (detection cached in the job folder); face-tracked clips are never stabilised.
 33. When two people (the second face at least `framing.second_face_min_share` of the biggest face's area, the gap between them steady for `framing.group_min_run_s`: passers-by don't count) are in at least `framing.two_face_ratio` of a clip's sampled frames, the crop follows both (`method: group`) and keeps both faces inside it whenever they fit the 9:16 width; otherwise it centres between them with a warning.
+34. `--override key=value` and `--job-config patch.yaml` change the style for one job (after the mood, checked against the schema: an unknown key or bad value stops before any job starts); the job keeps them and a rerun adds new ones on top.
+35. A speechless clip long enough for it gives up to `pacing.scene_windows` scenes, at least `pacing.scene_window_gap_s` apart, steadiest first, played in source order; the length limit shortens and drops them like other scenes.
+36. With the LLM on and three blocks or more, the plan's blocks (hook, speech runs, scenes) follow GWDG's hook -> build -> payoff order for the brief, and every segment carries its beat; a bad answer or no LLM keeps the source order with a warning only for the bad answer.
+37. `EditPlan.cues` holds zoom punches (which the frame stage uses), keyword pops, stat cards, b-roll cuts and speed ramps, anchored to words or scene starts; keyword pops and stat cards are drawn inside the safe zone.
 
 ## Decisions
 | Decision | Why | Date |
