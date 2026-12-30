@@ -1,0 +1,46 @@
+# Feature: Visual quality and pre-processing (upgrade Phase 1)
+
+Status: building
+Spec link: `docs/SPEC.md`, acceptance items 29–33
+
+## Goal
+Reels look right on Instagram whatever the phone recorded: correct range and colour tags, HDR tamed, a real colour grade (LUT) with subtle grain, shaky scenery steadied, and two people kept in shot.
+
+## Behavior
+- Range: every piece is converted to bt709 limited range after scaling; the encoder tags the file. Found 2026-12-30: full-range Pixel clips (`yuvj420p`, `pc`) came out full range (luma 0–253).
+- HDR: `MediaInfo.hdr` (`none`, `pq`, `hlg`) from the stream's transfer. HDR pieces are tone mapped after crop and scale (float maths at output size, not 4K): `zscale` linear → `tonemap` → bt709 limited. The same prefix is used for stills (GWDG, cover).
+- Grade: `grade.lut` (relative to the style folder) replaces `eq`/`colortemperature`; `lut_strength` < 1 mixes it with the ungraded picture. Missing file: warning, `eq` instead. `grade.grain` adds `noise` (temporal) after the grade, before b-roll and captions. Starter LUTs are baked from each mood's current grade (`tools/bake_lut.py`), so moods look the same until a LUT is swapped.
+- Stabilise: the frame stage measures shake for used centre-crop clips; above `stabilize.shake_threshold` it runs `vidstabdetect` on the whole upright clip (cached `jobs/<id>/stab/clip_<k>.trf`) and render applies `vidstabtransform` first in that piece's chain (before `fps`/`select`, which renumber frames). Face-tracked clips are never stabilised: steadying a selfie makes the face swim.
+- Two people: every qualifying face per sample is kept; a second face counts when its area is at least `second_face_min_share` of the biggest (crowds stay out). In `two_face_ratio` of samples or more, the crop follows the centre of the two biggest faces' union box, base zoom 1.0, punch-ins capped so the union plus `group_margin` stays inside. Too wide for 9:16: centred between them, with a warning.
+
+## Contract changes (`src/reelbox/contracts.py`)
+- `MediaInfo`: `pix_fmt`, `color_range`, `color_space`, `color_transfer`, `color_primaries`, `bit_depth`, `hdr`.
+- `ColorStyle` (new, `color:`): `tonemap`, `npl`, `desat`.
+- `GradeStyle`: `lut`, `lut_strength`, `grain`.
+- `StabilizeStyle` (new, `stabilize:`): `enabled`, `shake_threshold`, `shakiness`, `accuracy`, `smoothing`, `optzoom`.
+- `FramingStyle`: `two_face_ratio`, `second_face_min_share`, `group_margin`. `Framing.method`: `group`; `Framing.stabilize`: `.trf` path or none.
+
+## Work per layer
+| Layer | Files | Responsibility |
+| :--- | :--- | :--- |
+| Contract | `contracts.py`, `config/style.yaml`, `config/presets/*.yaml` | fields and settings above |
+| Media | `media.py` | probe colour fields, range/tone-map/LUT/grain/stabilise filters, `stab_detect` |
+| Stages | `ingest.py`, `frame.py`, `render.py` | HDR warning, group framing and stabilise decision, pieces carry them |
+| Eval | `evaluate.py` | `output_color` check |
+
+## Edge cases
+- Untagged range or transfer: treated as limited-range SDR (today's behaviour).
+- HLG and PQ both use `tonemap` (hable); 8-bit SDR pieces skip it.
+- A LUT path that doesn't exist, or a `.cube` ffmpeg can't read: the grade falls back to `eq` (the first with a warning, the second fails the render clearly).
+- vid.stab detection fails: warning, clip rendered unstabilised.
+
+## Acceptance checks (each one is a test)
+1. Full-range clip -> output tagged `tv`/bt709, YMIN ≥ 16 -> `tests/test_media.py`
+2. PQ fixture -> SDR output, normal mean luma; probe reports `hdr` -> `tests/test_media.py`, `tests/test_ingest.py`
+3. LUT, LUT strength, missing LUT, grain filter strings; identity LUT render matches no grade -> `tests/test_media.py`, `tests/test_render.py`
+4. Jittered clip gets a `.trf` and less shake after the transform; steady or face clip untouched -> `tests/test_frame.py`, `tests/test_media.py`
+5. Two drifting faces stay inside the crop; one face unchanged; big face + small background faces stays single -> `tests/test_frame.py`
+
+## Out of scope
+- A "fit" layout (scaled-down picture over a blurred copy) when two people are too far apart for 9:16.
+- Phase 2 (visual edit director) and Phase 3 (Remotion compositor).

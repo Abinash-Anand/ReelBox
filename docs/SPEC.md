@@ -22,6 +22,9 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 - M6d Multi-clip and general video: several clips into one Reel; speechless scenery kept as scenes; no-face framing fallbacks (`docs/features/multi-clip.md`).
 - M6e Themes: moods `serene`, `crisp`, `calm`, `playful` drive pacing, motion, transitions and subtle graphics (`docs/features/themes.md`).
 
+## In scope (upgrade Phase 1, started 2026-12-30 at the user's request)
+- Visual quality and pre-processing (`docs/features/visual-quality.md`): delivery in bt709 limited range, HDR (PQ/HLG) to SDR tone mapping, `.cube` LUT grades per mood with subtle film grain, two-pass stabilisation of shaky centre-crop clips, framing that keeps two people in shot.
+
 ## Out of scope (ask before adding)
 - GUI or web UI, cloud hosting, uploading to Instagram, multi-camera sync, music, sound effects. (Colour grading and b-roll moved in with the polishing phases in `docs/TASKLIST.md`.)
 
@@ -54,6 +57,11 @@ ReelBox is a personal short-video studio. It turns one raw talking-head recordin
 26. `--broll <folder>` (run/rerun, kept by the job) shows the folder's clips and photos over the talk where GWDG matches them to a sentence: inside one speech piece, from the word they illustrate, `broll.min_s`–`broll.max_s` long, never over the Reel's first sentence; the voice and captions carry on. No match, no key or a GWDG error: the Reel is made without b-roll.
 27. `render.encoder: auto` uses NVIDIA NVENC when a test encode works and `transcription.device: auto` uses CUDA when there is a GPU; either failing falls back to the CPU with a warning, and the Reel is still made.
 28. A final Reel gets `<reel>_cover.jpg` (full size, no captions on a shot frame) and `<reel>_post.txt` (caption in the Reel's language, at most `post.max_caption_chars`, then at most `post.max_hashtags` valid hashtags) next to it; previews get none. No key or a GWDG error: the title card or best clip's frame, and the title or first sentence, with a warning. `reelbox verdict` saves the user's verdict against their own edit.
+29. Every Reel is delivered as bt709 limited range (`yuv420p`, tagged `tv`/bt709), whatever the source's range: full-range phone video (`yuvj420p`) is converted, not passed through.
+30. An HDR clip (transfer `smpte2084` or `arib-std-b67`) is tone mapped to bt709 SDR (`color.tonemap`) before the grade, in the Reel and in the stills sent to GWDG and the cover; `ingest` warns that it is HDR.
+31. A mood with `grade.lut` grades through that `.cube` file (`lut3d`, mixed by `grade.lut_strength`) instead of `eq`/`colortemperature`; a missing file warns and falls back to `eq`. `grade.grain` adds temporal grain after the grade and before captions and graphics.
+32. With `stabilize.enabled`, a used centre-crop clip whose kept stretch shakes more than `stabilize.shake_threshold` is stabilised with two-pass vid.stab (detection cached in the job folder); face-tracked clips are never stabilised.
+33. When two people (the second face at least `framing.second_face_min_share` of the biggest face's area) are in at least `framing.two_face_ratio` of a clip's sampled frames, the crop follows both (`method: group`) and keeps both faces inside it whenever they fit the 9:16 width; otherwise it centres between them with a warning.
 
 ## Decisions
 | Decision | Why | Date |
