@@ -119,6 +119,13 @@ voice:
   compress_threshold_db: -24  # ...above this level
   presence_db: 2              # a little lift around 3 kHz for clarity
 
+# HDR clips (PQ or HLG) are tone mapped to SDR bt709 before the grade, in the Reel and in the
+# stills GWDG sees. SDR clips are untouched.
+color:
+  tonemap: mobius     # mobius, hable, reinhard, clip or none; mobius kept mid-tones closest on PQ and HLG tests
+  npl: 100            # nits that map to SDR white
+  desat: 0            # desaturate highlights above this; 0 = off
+
 # The colour grade, applied before captions so the text keeps its own colours. Moods set it.
 grade:
   enabled: false

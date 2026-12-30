@@ -116,7 +116,7 @@ def cover_frames(reel: Path, times: list[float], titled: bool, plan: EditPlan,
         clip, local = to_local(bounds, at)
         frames.append(media.grab_frame(sources[clip], local, info.width, info.height,
                                        crop=crop_at(framing.clips[clip], at),
-                                       grade=style.grade))
+                                       grade=style.grade, color=style.color))
     return frames
 
 

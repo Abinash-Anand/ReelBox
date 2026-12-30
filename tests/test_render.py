@@ -19,6 +19,7 @@ from reelbox.contracts import (
     Segment,
     SourceClip,
     StageError,
+    Style,
     Transition,
     Zoom,
 )
@@ -483,6 +484,38 @@ def test_full_range_phone_video_is_delivered_in_limited_range(
     black, white = codes[:, :500], codes[:, 580:]  # away from the edge (scaler ringing)
     assert 14 <= int(black.min()) and int(black.max()) <= 18
     assert 233 <= int(white.min()) and int(white.max()) <= 237
+
+
+def test_hdr_clip_is_tone_mapped_close_to_the_sdr_picture(
+    sdr_and_pq: tuple[Path, Path], tmp_path: Path
+) -> None:
+    sdr, pq = sdr_and_pq
+    info = media.probe(pq)
+    assert (info.hdr, info.bit_depth) == ("pq", 10)
+    framing = Framing(source_width=640, source_height=360,
+                      crop=CropBox(x=218, y=0, width=202, height=360))
+    plan = EditPlan(segments=[Segment(start=0.0, end=2.5)], captions=[])
+    naive = FAST.model_copy(deep=True)
+    naive.color.tonemap = "none"
+
+    def picture(clip: Path, style: Style, name: str) -> NDArray[np.int64]:
+        out = render(tmp_path / name, clip, plan, framing, style, tmp_path / f"{name}.mp4",
+                     preview=True).output.path
+        assert media.probe(Path(out)).color_transfer == "bt709"
+        return media.grab_frame(Path(out), 1.0, 54, 96).astype(np.int64)
+
+    want = picture(sdr, FAST, "sdr")
+    mapped = np.abs(picture(pq, FAST, "mapped") - want).mean()
+    washed = np.abs(picture(pq, naive, "naive") - want).mean()
+    assert mapped < washed / 2, (mapped, washed)
+
+
+def test_tone_map_filter_only_for_hdr() -> None:
+    color = STYLE.color
+    assert media.tonemap_filter("none", color) == ""
+    assert "tonemap=tonemap=mobius" in media.tonemap_filter("hlg", color)
+    assert media.tonemap_filter("pq", color.model_copy(update={"tonemap": "none"})) == ""
+    assert media.tonemap_filter("pq", None) == ""
 
 
 def test_grade_changes_the_picture(red_then_blue: Path, tmp_path: Path) -> None:

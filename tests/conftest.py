@@ -110,6 +110,31 @@ def full_range_clip(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture(scope="session")
+def sdr_and_pq(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
+    """The same 6 s test pattern as SDR bt709 and as 10-bit HDR10/PQ (white at 203 nits,
+    BT.2408's reference level, as phones record it)."""
+    folder = tmp_path_factory.mktemp("hdr")
+    clips = []
+    for name, vf, tags in [
+        ("sdr.mp4", "format=yuv420p", ["-pix_fmt", "yuv420p"]),
+        ("pq.mp4", "zscale=tin=bt709:pin=bt709:min=bt709:rin=tv:t=smpte2084:p=bt2020"
+                   ":m=bt2020nc:r=tv:npl=203,format=yuv420p10le",
+         ["-profile:v", "high10", "-color_trc", "smpte2084", "-color_primaries", "bt2020",
+          "-colorspace", "bt2020nc", "-color_range", "tv"]),
+    ]:
+        path = folder / name
+        subprocess.run(
+            ["ffmpeg", "-loglevel", "error", "-y",
+             "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=6",
+             "-f", "lavfi", "-i", "sine=frequency=330:duration=6", "-vf", vf,
+             "-c:v", "libx264", *tags, "-c:a", "aac", "-shortest", str(path)],
+            check=True,
+        )
+        clips.append(path)
+    return clips[0], clips[1]
+
+
+@pytest.fixture(scope="session")
 def red_then_blue(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """6 s clip: red for 3 s, then blue for 3 s, with a tone. To check segment order."""
     path = tmp_path_factory.mktemp("order") / "red_blue.mp4"

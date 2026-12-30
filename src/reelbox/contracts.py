@@ -468,6 +468,16 @@ class VoiceStyle(BaseModel):
     presence_db: float = Field(default=0.0, ge=-12, le=12)  # lift around 3 kHz: clarity
 
 
+class ColorStyle(BaseModel):
+    """HDR (PQ/HLG) clips are tone mapped to bt709 SDR before the grade (SPEC 30)."""
+
+    # ffmpeg tonemap curve; "none" leaves HDR clips washed out. mobius kept mid-tones closest
+    # to the SDR picture on PQ and HLG test clips (hable came out ~20% darker on PQ).
+    tonemap: Literal["mobius", "hable", "reinhard", "clip", "none"] = "mobius"
+    npl: float = Field(default=100, gt=0)  # nits that map to SDR white before the curve
+    desat: float = Field(default=0.0, ge=0)  # desaturate highlights above this; 0 = off
+
+
 class GradeStyle(BaseModel):
     """The colour grade, applied to the whole Reel before captions and graphics are drawn."""
 
@@ -529,6 +539,7 @@ class Style(BaseModel):
     graphics: GraphicsStyle = Field(default_factory=GraphicsStyle)
     voice: VoiceStyle = Field(default_factory=VoiceStyle)
     grade: GradeStyle = Field(default_factory=GradeStyle)
+    color: ColorStyle = Field(default_factory=ColorStyle)
     shots: ShotStyle = Field(default_factory=ShotStyle)
     broll: BrollStyle = Field(default_factory=BrollStyle)
     post: PostStyle = Field(default_factory=PostStyle)

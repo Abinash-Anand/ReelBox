@@ -681,6 +681,7 @@ def render(
             overlap=shift[starts[n]],
             transition=XFADE[kinds.get(starts[n], "crossfade")],
             speed=speeds.pop(),
+            tonemap=media.tonemap_filter(clip.media.hdr, style.color),
         ))
         speech_pieces.append(any(s.kind == "speech" for s in piece_segments))
     if preview:

@@ -94,7 +94,7 @@ StageFn = Callable[[Job, StageContext], list[str]]
 
 def _stage_ingest(job: Job, ctx: StageContext) -> list[str]:
     job.media = ingest.check_input(job)
-    return []
+    return ingest.hdr_warnings(job)
 
 
 def _ensure_media(job: Job) -> None:

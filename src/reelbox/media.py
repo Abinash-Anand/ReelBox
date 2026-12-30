@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -17,6 +18,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from reelbox.contracts import (
+    ColorStyle,
     CropBox,
     EncodeStyle,
     GradeStyle,
@@ -102,6 +104,28 @@ def probe(path: Path) -> MediaInfo:
         color_primaries=_tag(video, "color_primaries"),
         bit_depth=_bit_depth(video),
     )
+
+
+def tonemap_filter(hdr: str, color: ColorStyle | None) -> str:
+    """Filters taking an HDR (PQ/HLG) picture to bt709 SDR in limited range, yuv420p; "" for
+    SDR clips or tonemap none. Linear light, primaries to bt709, the curve, then bt709 again."""
+    if hdr == "none" or color is None or color.tonemap == "none":
+        return ""
+    return (f"zscale=t=linear:npl={color.npl:g},format=gbrpf32le,zscale=p=bt709,"
+            f"tonemap=tonemap={color.tonemap}:desat={color.desat:g},"
+            f"zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+
+
+def source_tonemap(path: Path, color: ColorStyle | None) -> str:
+    """tonemap_filter for a file, probing its transfer once (cached by path and mtime)."""
+    if color is None or color.tonemap == "none":
+        return ""
+    return tonemap_filter(_hdr_of(str(path), path.stat().st_mtime), color)
+
+
+@functools.lru_cache(maxsize=64)
+def _hdr_of(path: str, mtime: float) -> str:
+    return probe(Path(path)).hdr
 
 
 def _tag(stream: dict[str, Any], key: str) -> str | None:
@@ -508,6 +532,7 @@ class Piece:
     transition: str = "fade"  # ffmpeg xfade name for that overlap: fade, or fadeblack (a dip)
     gain_db: float = 0.0  # level matching: this piece's audio is raised or lowered by this
     speed: float = 1.0  # below 1: slow motion (frames taken at rate / speed, played at rate)
+    tonemap: str = ""  # tonemap_filter for an HDR clip: run at output size, after scaling
 
 
 @dataclass(frozen=True)
@@ -672,7 +697,10 @@ def render_reel(
                 if piece.zoom_expr else ""
             )
             + f"scale={encode.width}:{encode.height}:flags={encode.scale_flags}"
-            + f":{TO_BT709_LIMITED},setsar=1,format=yuv420p"
+            # HDR: scale keeps the clip's colours and the tone map converts (float maths at
+            # output size, not 4K); SDR: scale converts to bt709 limited range itself
+            + (f",{piece.tonemap}" if piece.tonemap else f":{TO_BT709_LIMITED}")
+            + ",setsar=1,format=yuv420p"
         )
     look = grade_filter(grade)
     finish = (f"{look}," if look else "") + (
@@ -709,12 +737,14 @@ def render_reel(
 
 
 def sample_frames(
-    source: Path, fps: float, width: int, height: int
+    source: Path, fps: float, width: int, height: int, color: ColorStyle | None = None
 ) -> Iterator[tuple[float, NDArray[np.uint8]]]:
-    """Yield (source seconds, BGR frame of width x height) at `fps`, rotation applied."""
+    """Yield (source seconds, BGR frame of width x height) at `fps`, rotation applied; with
+    `color`, HDR clips tone mapped as in the Reel."""
+    tone = source_tonemap(source, color)
     cmd = [
         _require("ffmpeg"), "-hide_banner", "-loglevel", "error", "-i", str(source),
-        "-vf", f"fps={fps},scale={width}:{height}", "-an",
+        "-vf", f"fps={fps},scale={width}:{height}" + (f",{tone}" if tone else ""), "-an",
         "-f", "rawvideo", "-pix_fmt", "bgr24", "-",
     ]
     size = width * height * 3
@@ -759,12 +789,14 @@ def momentary_loudness(path: Path) -> list[tuple[float, float]]:
 
 
 def grab_frame(path: Path, t: float, width: int, height: int, *, crop: CropBox | None = None,
-               grade: GradeStyle | None = None) -> NDArray[np.uint8]:
+               grade: GradeStyle | None = None, color: ColorStyle | None = None
+               ) -> NDArray[np.uint8]:
     """One RGB frame of the video at `t` seconds, scaled to width x height; with `crop`
-    (pixels of the upright frame) and `grade`, as render would show it without captions."""
+    (pixels of the upright frame), `color` (HDR tone mapped) and `grade`, as render would
+    show it without captions."""
     steps = [f"crop={crop.width}:{crop.height}:{crop.x}:{crop.y}"] if crop else []
     steps.append(f"scale={width}:{height}")
-    steps += [step for step in [grade_filter(grade)] if step]
+    steps += [step for step in [source_tonemap(path, color), grade_filter(grade)] if step]
     cmd = [
         _require("ffmpeg"), "-hide_banner", "-loglevel", "error", "-ss", f"{max(0.0, t):.3f}",
         "-i", str(path), "-frames:v", "1", "-vf", ",".join(steps),
@@ -795,11 +827,14 @@ def gray_frames(path: Path, start: float, duration: float, fps: float, size: int
     return np.frombuffer(data[:count * size * size], dtype=np.uint8).reshape(count, size, size)
 
 
-def proxy_still(path: Path, t: float, height: int) -> bytes:
-    """A JPEG of the video at `t` seconds, `height` pixels high, for a vision model."""
+def proxy_still(path: Path, t: float, height: int, color: ColorStyle | None = None) -> bytes:
+    """A JPEG of the video at `t` seconds, `height` pixels high, for a vision model; with
+    `color`, an HDR clip is tone mapped so the model sees what the Reel shows."""
+    tone = source_tonemap(path, color)
     cmd = [
         _require("ffmpeg"), "-hide_banner", "-loglevel", "error", "-ss", f"{max(0.0, t):.3f}",
-        "-i", str(path), "-frames:v", "1", "-vf", f"scale=-2:{height}", "-q:v", "4",
+        "-i", str(path), "-frames:v", "1",
+        "-vf", f"scale=-2:{height}" + (f",{tone}" if tone else ""), "-q:v", "4",
         "-f", "image2", "-c:v", "mjpeg", "-",
     ]
     return _media_bytes(cmd, f"a still of {path.name}")
