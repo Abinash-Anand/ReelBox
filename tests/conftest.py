@@ -92,6 +92,24 @@ def speech_clip(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture(scope="session")
+def full_range_clip(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """3 s full-range clip (yuvj420p, tagged pc) like a Pixel's: black left, white right."""
+    path = tmp_path_factory.mktemp("range") / "full_range.mp4"
+    subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-y",
+         "-f", "lavfi", "-i", "color=c=black:size=320x360:rate=30:duration=3",
+         "-f", "lavfi", "-i", "color=c=white:size=320x360:rate=30:duration=3",
+         "-f", "lavfi", "-i", "sine=frequency=330:duration=3",
+         "-filter_complex", "[0:v][1:v]hstack,scale=out_range=pc,format=yuvj420p[v]",
+         "-map", "[v]", "-map", "2:a", "-c:v", "libx264", "-color_range", "pc",
+         "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+         "-c:a", "aac", "-shortest", str(path)],
+        check=True,
+    )
+    return path
+
+
+@pytest.fixture(scope="session")
 def red_then_blue(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """6 s clip: red for 3 s, then blue for 3 s, with a tone. To check segment order."""
     path = tmp_path_factory.mktemp("order") / "red_blue.mp4"

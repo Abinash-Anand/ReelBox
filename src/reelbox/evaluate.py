@@ -273,6 +273,9 @@ def evaluate(job: Job, job_dir: Path, style: Style, label: str) -> EvalReport:
     info = media.probe(reel)
     hard["size"] = (info.width, info.height) == (width, height)
     hard["fps"] = abs(info.fps - fps) < 0.01
+    hard["output_color"] = (info.pix_fmt, info.color_range, info.color_space,
+                            info.color_transfer, info.color_primaries) == (
+        "yuv420p", "tv", "bt709", "bt709", "bt709")  # SPEC 29: bt709 limited range, tagged
     if info.video_duration_s is not None and info.audio_duration_s is not None:
         hard["av_sync"] = abs(info.video_duration_s - info.audio_duration_s) <= 1 / fps
     else:

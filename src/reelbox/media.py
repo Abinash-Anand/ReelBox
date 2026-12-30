@@ -95,7 +95,29 @@ def probe(path: Path) -> MediaInfo:
         audio_sample_rate=int(audio["sample_rate"]) if audio and audio.get("sample_rate") else None,
         video_duration_s=_seconds(video.get("duration")),
         audio_duration_s=_seconds(audio.get("duration")) if audio else None,
+        pix_fmt=_tag(video, "pix_fmt"),
+        color_range=_tag(video, "color_range"),
+        color_space=_tag(video, "color_space"),
+        color_transfer=_tag(video, "color_transfer"),
+        color_primaries=_tag(video, "color_primaries"),
+        bit_depth=_bit_depth(video),
     )
+
+
+def _tag(stream: dict[str, Any], key: str) -> str | None:
+    value = stream.get(key)
+    return str(value) if value not in (None, "", "unknown") else None
+
+
+def _bit_depth(stream: dict[str, Any]) -> int | None:
+    """Bits per sample: the stream's own figure, else read from the pixel format (p10le: 10)."""
+    raw = stream.get("bits_per_raw_sample")
+    if isinstance(raw, (int, str)) and str(raw).isdigit():
+        return int(raw)
+    match = re.search(r"p(\d{2})(le|be)$", str(stream.get("pix_fmt", "")))
+    if match:
+        return int(match.group(1))
+    return 8 if stream.get("pix_fmt") else None
 
 
 def _seconds(value: object) -> float | None:
@@ -524,7 +546,7 @@ def _overlay_chain(overlays: list[Overlay], first_index: int, rate: str, encode:
                  f",fade=t=out:st={length - fade:.3f}:d={fade:.3f}:alpha=1" if fade > 0 else "")
         parts.append(
             f"[{first_index + n}:v]fps={rate},scale={w}:{h}:force_original_aspect_ratio=increase"
-            f":flags={encode.scale_flags},crop={w}:{h},setsar=1,format=yuva420p,"
+            f":flags={encode.scale_flags}:{TO_BT709_LIMITED},crop={w}:{h},setsar=1,format=yuva420p,"
             f"trim=duration={length:.6f}{fades},setpts=PTS-STARTPTS+{o.start:.6f}/TB[o{n}]")
         out = f"[ov{n}]"
         parts.append(f"{last}[o{n}]overlay=eof_action=pass"
@@ -589,13 +611,23 @@ def video_encoder(choice: str) -> str:
     return "libx264"
 
 
+# Every Reel is delivered as SDR bt709 in limited range, tagged so players and Instagram read
+# it right: full-range phone video (yuvj420p, "pc") passed through looked crushed or washed.
+TO_BT709_LIMITED = "out_color_matrix=bt709:out_range=tv"
+# scale sets matrix and range on the frames; primaries and transfer are tagged here (frame
+# tags win over the encoder's -color_* options).
+BT709_PARAMS = "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709"
+BT709_TAGS = ["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709",
+              "-color_trc", "bt709"]
+
+
 def _video_codec_args(encoder: str, encode: EncodeStyle, render: RenderStyle) -> list[str]:
     if encoder == "h264_nvenc":  # constant quality like x264's crf
         return ["-c:v", "h264_nvenc", "-preset", render.nvenc_preset, "-tune", "hq",
                 "-rc", "vbr", "-cq", str(encode.crf), "-b:v", "0", "-profile:v", "high",
-                "-pix_fmt", "yuv420p"]
+                "-pix_fmt", "yuv420p", *BT709_TAGS]
     return ["-c:v", "libx264", "-preset", encode.preset, "-crf", str(encode.crf),
-            "-profile:v", "high"]
+            "-profile:v", "high", "-pix_fmt", "yuv420p", *BT709_TAGS]
 
 
 def render_reel(
@@ -639,11 +671,12 @@ def render_reel(
                 f":y='{piece.zoom_anchor_y:.4f}*(ih-ih/zoom)':d=1:s={w}x{h}:fps={rate},"
                 if piece.zoom_expr else ""
             )
-            + f"scale={encode.width}:{encode.height}:flags={encode.scale_flags},setsar=1"
+            + f"scale={encode.width}:{encode.height}:flags={encode.scale_flags}"
+            + f":{TO_BT709_LIMITED},setsar=1,format=yuv420p"
         )
     look = grade_filter(grade)
     finish = (f"{look}," if look else "") + (
-        f"ass=filename={captions_file}:fontsdir={fonts_dir},format=yuv420p[vout]")
+        f"ass=filename={captions_file}:fontsdir={fonts_dir},format=yuv420p,{BT709_PARAMS}[vout]")
     base = chains[0] + "[vj];\n" if len(chains) == 1 else _join_video(chains, pieces, rate)
     cuts = piece_cuts(pieces)
     audio_args, index = _audio_inputs(cuts, len(pieces))

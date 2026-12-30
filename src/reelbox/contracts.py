@@ -45,6 +45,19 @@ class MediaInfo(BaseModel):
     audio_sample_rate: int | None = None
     video_duration_s: float | None = None  # per stream, when the file says
     audio_duration_s: float | None = None
+    # Colour, as ffprobe reports the video stream (None: not tagged).
+    pix_fmt: str | None = None
+    color_range: str | None = None  # "pc" (full) or "tv" (limited)
+    color_space: str | None = None
+    color_transfer: str | None = None  # smpte2084 = PQ (HDR10), arib-std-b67 = HLG
+    color_primaries: str | None = None
+    bit_depth: int | None = None
+
+    @property
+    def hdr(self) -> Literal["none", "pq", "hlg"]:
+        """Which HDR transfer the clip uses, from its colour tags ("none": SDR or untagged)."""
+        return {"smpte2084": "pq", "arib-std-b67": "hlg"}.get(  # type: ignore[return-value]
+            self.color_transfer or "", "none")
 
 
 class StageRecord(BaseModel):

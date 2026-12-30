@@ -455,6 +455,36 @@ def test_zoom_whip_and_blur_transitions_render(red_then_blue: Path, tmp_path: Pa
         assert early[2] > 150 and late[0] > 150  # blue before, red after
 
 
+def _luma_codes(video: Path, t: float) -> NDArray[np.uint8]:
+    """The Y plane's raw codes at t (no range conversion): 16-235 in limited range."""
+    out = subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-ss", f"{t}", "-i", str(video), "-frames:v", "1",
+         "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"], capture_output=True, check=True).stdout
+    info = media.probe(video)
+    return np.frombuffer(out[: info.width * info.height], dtype=np.uint8)
+
+
+def test_full_range_phone_video_is_delivered_in_limited_range(
+    full_range_clip: Path, tmp_path: Path
+) -> None:
+    source = media.probe(full_range_clip)
+    assert (source.color_range, source.pix_fmt, source.bit_depth) == ("pc", "yuvj420p", 8)
+    assert source.hdr == "none"
+    assert _luma_codes(full_range_clip, 1.0).min() < 5  # full range: black near 0
+    framing = Framing(source_width=640, source_height=360,
+                      crop=CropBox(x=218, y=0, width=202, height=360))  # half black, half white
+    plan = EditPlan(segments=[Segment(start=0.0, end=2.5)], captions=[])
+    out = render(tmp_path / "job", full_range_clip, plan, framing, FAST, tmp_path / "r.mp4",
+                 preview=False).output.path
+    reel = media.probe(Path(out))
+    assert (reel.pix_fmt, reel.color_range, reel.color_space) == ("yuv420p", "tv", "bt709")
+    assert (reel.color_transfer, reel.color_primaries) == ("bt709", "bt709")
+    codes = _luma_codes(Path(out), 1.0).reshape(1920, 1080)
+    black, white = codes[:, :500], codes[:, 580:]  # away from the edge (scaler ringing)
+    assert 14 <= int(black.min()) and int(black.max()) <= 18
+    assert 233 <= int(white.min()) and int(white.max()) <= 237
+
+
 def test_grade_changes_the_picture(red_then_blue: Path, tmp_path: Path) -> None:
     framing = Framing(
         source_width=640, source_height=360, crop=CropBox(x=218, y=0, width=202, height=360)
