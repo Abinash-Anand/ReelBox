@@ -32,3 +32,5 @@ grade:                # soft and warm: gentle contrast, lifted shadows
   gamma: 1.05
   temperature: 5900
   vignette: 0.4
+  lut: luts/calm.cube   # baked from the numbers here (tools/bake_lut.py); they are the fallback
+  grain: 4

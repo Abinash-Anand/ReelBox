@@ -643,6 +643,10 @@ def render(
     layouts, warnings = layout_captions(
         plan.captions, segments, style, shift, {a.chunk for a in accents}
     )
+    lut = style.grade.lut
+    if style.grade.enabled and lut and not Path(lut).is_file():
+        warnings.append(f"The colour LUT {Path(lut).name} was not found, so the grade's "
+                        "contrast, saturation and warmth were used instead.")
     title_card = layout_title(title, style) if title else None
     write_ass(layouts, style, job_dir / CAPTIONS_FILE, title=title_card,
               emphasis=set(plan.emphasis), accents=accents,

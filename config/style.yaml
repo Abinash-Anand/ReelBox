@@ -136,6 +136,9 @@ grade:
   temperature: 6500   # kelvin; lower = warmer, 6500 = as shot
   vignette: 0.0       # lens angle in radians (0.5 subtle, 0.8 strong); 0 = off
   sharpen: 0.0        # unsharp amount on luma; 0 = off
+  lut: ""             # a .cube 3D LUT, relative to this folder; replaces contrast..temperature
+  lut_strength: 1.0   # 0..1: mix the LUT with the ungraded picture
+  grain: 0            # film grain on luma, new every frame; x264 wipes out less than 4, 4 subtle, 6 visible (costs bitrate); 0 = off
 
 # How scenery is judged (plan stage, saved as shots.json). GWDG's vision model rates each clip
 # 0-10 and describes it (the story model reads the descriptions); camera shake is measured

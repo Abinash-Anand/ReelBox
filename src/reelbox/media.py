@@ -337,21 +337,71 @@ def voice_filter(voice: VoiceStyle | None) -> str:
 NEUTRAL_KELVIN = 6500  # colortemperature leaves the picture as shot here
 
 
+def filter_path(path: Path) -> str:
+    """A file path as a filter option value: quoted, drive colon escaped (C\\:/...)."""
+    return "'" + path.as_posix().replace("'", "'\\''").replace(":", "\\:") + "'"
+
+
 def grade_filter(grade: GradeStyle | None) -> str:
-    """The colour grade chain ("" when off): tone and colour, warmth, sharpness, vignette."""
+    """The colour grade chain ("" when off): a LUT (mixed by lut_strength) or tone, colour and
+    warmth; then sharpness, vignette and grain. A LUT file that is missing falls back to eq
+    (the render stage warns). Uses labels gr_*: one grade per filter graph."""
     if grade is None or not grade.enabled:
         return ""
+    steps = []
+    lut = Path(grade.lut) if grade.lut else None
+    if lut is not None and lut.is_file():
+        if grade.lut_strength > 0:
+            look = f"lut3d=file={filter_path(lut)}:interp=tetrahedral"
+            steps.append(look if grade.lut_strength >= 1 else (
+                f"split[gr_a][gr_b];[gr_b]{look}[gr_l];"
+                f"[gr_l][gr_a]blend=all_mode=normal:all_opacity={grade.lut_strength:g}"))
+    else:
+        steps += tone_steps(grade)
+    if grade.sharpen > 0:
+        steps.append(f"unsharp=5:5:{grade.sharpen:g}:5:5:0")
+    if grade.vignette > 0:
+        steps.append(f"vignette=angle={grade.vignette:g}")
+    if grade.grain > 0:
+        steps.append(f"noise=c0s={grade.grain:g}:c0f=t")  # luma only, new every frame
+    return ",".join(steps)
+
+
+def tone_steps(grade: GradeStyle) -> list[str]:
+    """The part of the grade a LUT replaces: eq (contrast, brightness, saturation, gamma) and
+    colour temperature."""
     steps = []
     if (grade.contrast, grade.saturation, grade.brightness, grade.gamma) != (1, 1, 0, 1):
         steps.append(f"eq=contrast={grade.contrast:g}:brightness={grade.brightness:g}"
                      f":saturation={grade.saturation:g}:gamma={grade.gamma:g}")
     if grade.temperature != NEUTRAL_KELVIN:
         steps.append(f"colortemperature=temperature={grade.temperature:g}:pl=1")
-    if grade.sharpen > 0:
-        steps.append(f"unsharp=5:5:{grade.sharpen:g}:5:5:0")
-    if grade.vignette > 0:
-        steps.append(f"vignette=angle={grade.vignette:g}")
-    return ",".join(steps)
+    return steps
+
+
+def bake_grade_lut(grade: GradeStyle, target: Path, size: int) -> None:
+    """Write a size^3 .cube that does what tone_steps(grade) does to a bt709 picture: every
+    lattice colour goes through the same bt709 limited-range conversion as a Reel's pixels."""
+    levels = np.linspace(0, 65535, size).round().astype(np.uint16)
+    b, g, r = np.meshgrid(levels, levels, levels, indexing="ij")  # red changes fastest
+    lattice = np.stack([r, g, b], axis=-1).reshape(size, size * size, 3)
+    tone = ",".join(tone_steps(grade)) or "null"
+    cmd = [
+        _require("ffmpeg"), "-hide_banner", "-loglevel", "error",
+        "-f", "rawvideo", "-pix_fmt", "rgb48le", "-s", f"{size * size}x{size}", "-i", "-",
+        "-vf", f"scale=out_color_matrix=bt709:out_range=tv,format=yuv444p,{tone},"
+               "scale=in_color_matrix=bt709:in_range=tv:out_range=pc,format=rgb48le",
+        "-f", "rawvideo", "-",
+    ]
+    proc = subprocess.run(cmd, input=lattice.astype("<u2").tobytes(), capture_output=True,
+                          check=False)
+    want = size ** 3 * 6
+    if proc.returncode != 0 or len(proc.stdout) < want:
+        raise StageError(f"Couldn't bake the LUT: {proc.stderr.decode(errors='replace')[-200:]}")
+    rgb = np.frombuffer(proc.stdout[:want], dtype="<u2").reshape(-1, 3) / 65535
+    lines = [f"TITLE \"{target.stem}\"", f"LUT_3D_SIZE {size}"]
+    lines += [f"{x:.4f} {y:.4f} {z:.4f}" for x, y, z in rgb]
+    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def _audio_chain(cuts: list[Cut], index: list[int | None], fade_s: float,

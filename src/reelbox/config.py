@@ -68,6 +68,8 @@ def load_style(path: Path | None = None, mood: str | None = None) -> Style:
             f"The style guide {source} has a problem: {err}", "Fix the file."
         ) from err
     style.base_dir = str(target.resolve().parent)
+    if style.grade.lut:  # relative to the style file; a missing file is a render warning
+        style.grade.lut = str(Path(style.base_dir) / style.grade.lut)
     font = Path(style.base_dir) / style.captions.font_file
     if not font.is_file():
         raise StageError(f"Caption font not found: {font}.", "Fix captions.font_file.")

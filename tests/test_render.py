@@ -535,6 +535,53 @@ def test_grade_changes_the_picture(red_then_blue: Path, tmp_path: Path) -> None:
     assert before[2] - before[0] > 200 and abs(after[2] - after[0]) < 20  # blue turned grey
 
 
+def test_baked_lut_looks_like_the_grade_it_was_baked_from(
+    red_then_blue: Path, tmp_path: Path
+) -> None:
+    framing = Framing(
+        source_width=640, source_height=360, crop=CropBox(x=218, y=0, width=202, height=360)
+    )
+    plan = EditPlan(segments=[Segment(start=0.5, end=2.0)], captions=[],
+                    hook=Segment(start=0.5, end=2.0))
+    eq = FAST.model_copy(deep=True)
+    eq.grade = load_style(mood="serene").grade.model_copy(update={"lut": "", "grain": 0})
+    lut = eq.model_copy(deep=True)
+    lut.grade.lut = str(tmp_path / "serene.cube")
+    media.bake_grade_lut(eq.grade, Path(lut.grade.lut), 17)
+    missing = eq.model_copy(deep=True)
+    missing.grade.lut = str(tmp_path / "gone.cube")
+
+    def picture(style: Style, name: str) -> tuple[NDArray[np.int64], list[str]]:
+        result = render(tmp_path / name, red_then_blue, plan, framing, style,
+                        tmp_path / f"{name}.mp4", preview=True)
+        return (media.grab_frame(Path(result.output.path), 0.7, 54, 96).astype(np.int64),
+                result.warnings)
+
+    (want, _), (got, _), (fallback, notes) = (picture(eq, "eq"), picture(lut, "lut"),
+                                               picture(missing, "missing"))
+    assert np.abs(got - want).mean() < 3
+    assert np.abs(fallback - want).mean() < 1 and any("gone.cube" in n for n in notes)
+
+
+def test_grain_survives_the_final_encode(red_then_blue: Path, tmp_path: Path) -> None:
+    framing = Framing(
+        source_width=640, source_height=360, crop=CropBox(x=218, y=0, width=202, height=360)
+    )
+    plan = EditPlan(segments=[Segment(start=3.5, end=5.0)], captions=[],
+                    hook=Segment(start=3.5, end=5.0))
+    grainy = FAST.model_copy(deep=True)
+    grainy.grade.enabled, grainy.grade.grain = True, 4  # the moods' amount
+
+    def frames(style: Style, name: str) -> list[NDArray[np.int64]]:
+        out = Path(render(tmp_path / name, red_then_blue, plan, framing, style,
+                          tmp_path / f"{name}.mp4", preview=False).output.path)
+        return [_luma_codes(out, t).astype(np.int64) for t in (0.5, 0.8)]  # flat blue
+
+    plain, grain = frames(FAST, "plain"), frames(grainy, "grain")
+    assert np.abs(plain[0] - plain[1]).mean() < 0.3
+    assert np.abs(grain[0] - grain[1]).mean() > 0.4  # a new pattern every frame (0.9 here)
+
+
 def test_accents_and_callouts_are_written_to_the_captions(tmp_path: Path) -> None:
     style = load_style(mood="crisp")
     style.graphics.accents_per_min = 4

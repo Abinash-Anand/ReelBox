@@ -489,6 +489,11 @@ class GradeStyle(BaseModel):
     temperature: float = Field(default=6500, ge=2000, le=12000)  # kelvin; lower = warmer
     vignette: float = Field(default=0.0, ge=0.0, le=1.2)  # lens angle in radians; 0 = off
     sharpen: float = Field(default=0.0, ge=0.0, le=1.5)  # unsharp luma amount; 0 = off
+    # A .cube 3D LUT (relative to the style file's folder) replaces contrast, saturation,
+    # brightness, gamma and temperature; missing: a warning and those are used (SPEC 31).
+    lut: str = ""
+    lut_strength: float = Field(default=1.0, ge=0.0, le=1.0)  # mix with the ungraded picture
+    grain: float = Field(default=0.0, ge=0.0, le=20.0)  # temporal luma grain; 3 = subtle
 
 
 class ShotStyle(BaseModel):
