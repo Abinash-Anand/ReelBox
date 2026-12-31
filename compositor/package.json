@@ -1,0 +1,22 @@
+{
+  "name": "reelbox-compositor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Remotion compositor for ReelBox: camera moves, kinetic captions, cue overlays and transitions over ffmpeg-graded plates.",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "studio": "remotion studio src/index.ts",
+    "render": "remotion render src/index.ts Reel"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.553",
+    "framer-motion": "15.0.4",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.553"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "typescript": "^5.6.0"
+  }
+}

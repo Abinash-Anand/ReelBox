@@ -25,6 +25,9 @@ pacing:
   scenes: speechless_clips  # scenery kept: speechless_clips, or clip_edges (also before/after speech)
   scene_min_s: 2.5        # shorter speechless stretches aren't kept as scenes
   scene_max_s: 6.0        # longer ones are trimmed to this (cut only at their ends)
+  scene_windows: 2        # a long speechless clip gives up to this many highlights (steadiest first)
+  scene_window_gap_s: 2.0 # ...at least this far apart in the clip
+  arc: llm                # llm: GWDG orders the blocks hook -> build -> payoff for the brief; source: recording order
   drop_fillers: true
   fillers:
     en: [um, umm, uh, uhh, erm, er, hmm, mm, ah]
@@ -65,6 +68,11 @@ framing:
   max_speed: 0.8          # frame follows at most 80% of its width per second
   max_scale: 1.3          # base zoom at most: lifts a low face out of the UI zone, enlarges a small one
   min_face_share: 0.06    # a face under 6% of the frame height is zoomed towards it (up to max_scale)
+  second_face_min_share: 0.35  # a second face counts at 35% of the biggest's area (passers-by don't)
+  group_max_change: 0.5   # together: the gap between the faces changes < half a face per sample...
+  group_min_run_s: 1.5    # ...for this long (a crowd's faces change every sample)
+  two_face_ratio: 0.3     # two faces in 30% of the frames or more: frame both people; 0 = off
+  group_margin: 0.06      # room beside the two faces, share of the crop width
 
 # Camera moves on top of the framing. Moods change these most.
 motion:
@@ -119,6 +127,13 @@ voice:
   compress_threshold_db: -24  # ...above this level
   presence_db: 2              # a little lift around 3 kHz for clarity
 
+# HDR clips (PQ or HLG) are tone mapped to SDR bt709 before the grade, in the Reel and in the
+# stills GWDG sees. SDR clips are untouched.
+color:
+  tonemap: mobius     # mobius, hable, reinhard, clip or none; mobius kept mid-tones closest on PQ and HLG tests
+  npl: 100            # nits that map to SDR white
+  desat: 0            # desaturate highlights above this; 0 = off
+
 # The colour grade, applied before captions so the text keeps its own colours. Moods set it.
 grade:
   enabled: false
@@ -129,6 +144,59 @@ grade:
   temperature: 6500   # kelvin; lower = warmer, 6500 = as shot
   vignette: 0.0       # lens angle in radians (0.5 subtle, 0.8 strong); 0 = off
   sharpen: 0.0        # unsharp amount on luma; 0 = off
+  lut: ""             # a .cube 3D LUT, relative to this folder; replaces contrast..temperature
+  lut_strength: 1.0   # 0..1: mix the LUT with the ungraded picture
+  grain: 0            # film grain on luma, new every frame; x264 wipes out less than 4, 4 subtle, 6 visible (costs bitrate); 0 = off
+
+# Motion-graphic cues the plan stage adds (edit_plan.json "cues"). Zoom punches come from
+# motion: above. Keyword pops (one big word of a key point) and stat cards (a spoken number
+# with its unit) are drawn in the safe zone; GWDG picks them when it can, else the rules.
+# The Remotion compositor's look (render.compositor: remotion).
+compositor:
+  punch_ease: [0.33, 0.0, 0.2, 1.0]   # cubic-bezier of zoom punches in and out
+  drift_ease: [0.45, 0.0, 0.55, 1.0]  # cubic-bezier of Ken Burns drifts over scenes
+  active_scale: 1.12      # the spoken word springs to this size
+  caption_rise_px: 24     # each caption springs up this far into place
+  scrim_opacity: 0.55     # dark gradient behind captions (0 = none)
+  scrim_height: 0.34      # share of the frame, from the bottom
+  progress_bar: true      # thin accent bar at the top of the safe zone
+  progress_px: 6
+  card_slide_px: 160      # stat cards slide in from the left
+  pop_from: 0.55          # keyword pops spring from this scale
+  whip_blur_px: 60        # whip-pan transition: horizontal smear at its fastest
+  blur_px: 40             # directional-blur transition: smear at its start
+  scale_fade_from: 1.15   # scale-fade (zoom) transition starts this big
+  plate_crf: 12           # quality of the ffmpeg plates
+  video_crf: 10           # quality of Remotion's output (re-encoded with the final settings)
+  concurrency: null       # Remotion browser tabs; null = its own choice
+  timeout_s: 3600
+
+cues:
+  enabled: true
+  llm: true
+  pops_per_min: 3       # 0 = no keyword pops
+  pop_s: 1.0
+  pop_gap_s: 4.0        # at least this far apart
+  pop_font_size: 120
+  pop_y: 0.30           # pop centre, share down the safe zone
+  cards_max: 2          # 0 = no stat cards
+  card_s: 2.0
+  card_font_size: 72
+  card_y: 0.06          # card top, share down the safe zone
+  card_box_color: "#111111"
+  card_box_opacity: 0.7
+  ramp_s: 0.6           # slow-motion scenes ease into their slow speed (compositor)
+
+# Shaky scenery is steadied (vid.stab, two passes): only centre-crop clips the plan uses, never
+# face-tracked ones. The frame stage measures shake and saves the camera motion in jobs/<id>/stab/.
+stabilize:
+  enabled: true
+  shake_threshold: 0.3  # mean shake over the used part; steady scenery 0.02-0.11, handheld walk 0.95
+  shakiness: 5          # vidstabdetect 1-10: how shaky the footage is
+  accuracy: 15          # vidstabdetect 1-15
+  smoothing: 15         # frames each side the camera path is averaged (15 = 1 s at 30 fps)
+  optzoom: 1            # 1: one fixed zoom hides the moving borders; 0: none (black edges)
+  interpol: bicubic
 
 # How scenery is judged (plan stage, saved as shots.json). GWDG's vision model rates each clip
 # 0-10 and describes it (the story model reads the descriptions); camera shake is measured
@@ -169,6 +237,8 @@ proofread:
   transcription_model: whisper-large-v3
   max_audio_s: 600
   min_similarity: 0.4         # off the word list: the second opinion must have heard the fix, and it must look alike
+  unheard_max_probability: 0.6  # a sentence Whisper is this unsure of (mean word probability)...
+  unheard_max_share: 0.25       # ...and the second opinion heard less of is noise: left out (crowd at a market)
 
 # Hook and story selection (sends the transcript text). GWDG may also get video, frames and audio: SPEC, GWDG first.
 llm:
@@ -200,6 +270,10 @@ render:
   final:   {preset: medium, scale_flags: lanczos}
   preview: {width: 540, height: 960, crf: 30, preset: ultrafast, scale_flags: fast_bilinear}
   preview_max_fps: 30      # previews stay quick to make
+  # Who draws the Reel: ffmpeg (libass captions, zoompan) or remotion (compositor/: eased camera,
+  # kinetic captions, animated overlays, transitions; needs Node + `npm install` in compositor/,
+  # falls back to ffmpeg with a warning).
+  compositor: remotion
   encoder: auto            # auto (NVIDIA NVENC when it works, else CPU), cpu or nvenc
   nvenc_preset: p5         # NVENC speed/quality: p1 fastest ... p7 best
   audio_bitrate: 320k      # AAC overshoots peaks less at higher bitrates (MEMO)

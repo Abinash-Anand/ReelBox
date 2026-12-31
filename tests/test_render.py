@@ -19,6 +19,7 @@ from reelbox.contracts import (
     Segment,
     SourceClip,
     StageError,
+    Style,
     Transition,
     Zoom,
 )
@@ -455,6 +456,68 @@ def test_zoom_whip_and_blur_transitions_render(red_then_blue: Path, tmp_path: Pa
         assert early[2] > 150 and late[0] > 150  # blue before, red after
 
 
+def _luma_codes(video: Path, t: float) -> NDArray[np.uint8]:
+    """The Y plane's raw codes at t (no range conversion): 16-235 in limited range."""
+    out = subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-ss", f"{t}", "-i", str(video), "-frames:v", "1",
+         "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"], capture_output=True, check=True).stdout
+    info = media.probe(video)
+    return np.frombuffer(out[: info.width * info.height], dtype=np.uint8)
+
+
+def test_full_range_phone_video_is_delivered_in_limited_range(
+    full_range_clip: Path, tmp_path: Path
+) -> None:
+    source = media.probe(full_range_clip)
+    assert (source.color_range, source.pix_fmt, source.bit_depth) == ("pc", "yuvj420p", 8)
+    assert source.hdr == "none"
+    assert _luma_codes(full_range_clip, 1.0).min() < 5  # full range: black near 0
+    framing = Framing(source_width=640, source_height=360,
+                      crop=CropBox(x=218, y=0, width=202, height=360))  # half black, half white
+    plan = EditPlan(segments=[Segment(start=0.0, end=2.5)], captions=[])
+    out = render(tmp_path / "job", full_range_clip, plan, framing, FAST, tmp_path / "r.mp4",
+                 preview=False).output.path
+    reel = media.probe(Path(out))
+    assert (reel.pix_fmt, reel.color_range, reel.color_space) == ("yuv420p", "tv", "bt709")
+    assert (reel.color_transfer, reel.color_primaries) == ("bt709", "bt709")
+    codes = _luma_codes(Path(out), 1.0).reshape(1920, 1080)
+    black, white = codes[:, :500], codes[:, 580:]  # away from the edge (scaler ringing)
+    assert 14 <= int(black.min()) and int(black.max()) <= 18
+    assert 233 <= int(white.min()) and int(white.max()) <= 237
+
+
+def test_hdr_clip_is_tone_mapped_close_to_the_sdr_picture(
+    sdr_and_pq: tuple[Path, Path], tmp_path: Path
+) -> None:
+    sdr, pq = sdr_and_pq
+    info = media.probe(pq)
+    assert (info.hdr, info.bit_depth) == ("pq", 10)
+    framing = Framing(source_width=640, source_height=360,
+                      crop=CropBox(x=218, y=0, width=202, height=360))
+    plan = EditPlan(segments=[Segment(start=0.0, end=2.5)], captions=[])
+    naive = FAST.model_copy(deep=True)
+    naive.color.tonemap = "none"
+
+    def picture(clip: Path, style: Style, name: str) -> NDArray[np.int64]:
+        out = render(tmp_path / name, clip, plan, framing, style, tmp_path / f"{name}.mp4",
+                     preview=True).output.path
+        assert media.probe(Path(out)).color_transfer == "bt709"
+        return media.grab_frame(Path(out), 1.0, 54, 96).astype(np.int64)
+
+    want = picture(sdr, FAST, "sdr")
+    mapped = np.abs(picture(pq, FAST, "mapped") - want).mean()
+    washed = np.abs(picture(pq, naive, "naive") - want).mean()
+    assert mapped < washed / 2, (mapped, washed)
+
+
+def test_tone_map_filter_only_for_hdr() -> None:
+    color = STYLE.color
+    assert media.tonemap_filter("none", color) == ""
+    assert "tonemap=tonemap=mobius" in media.tonemap_filter("hlg", color)
+    assert media.tonemap_filter("pq", color.model_copy(update={"tonemap": "none"})) == ""
+    assert media.tonemap_filter("pq", None) == ""
+
+
 def test_grade_changes_the_picture(red_then_blue: Path, tmp_path: Path) -> None:
     framing = Framing(
         source_width=640, source_height=360, crop=CropBox(x=218, y=0, width=202, height=360)
@@ -470,6 +533,85 @@ def test_grade_changes_the_picture(red_then_blue: Path, tmp_path: Path) -> None:
     before = media.grab_frame(Path(plain.output.path), 0.7, 54, 96)[48, 27].astype(int)
     after = media.grab_frame(Path(graded.output.path), 0.7, 54, 96)[48, 27].astype(int)
     assert before[2] - before[0] > 200 and abs(after[2] - after[0]) < 20  # blue turned grey
+
+
+def test_baked_lut_looks_like_the_grade_it_was_baked_from(
+    red_then_blue: Path, tmp_path: Path
+) -> None:
+    framing = Framing(
+        source_width=640, source_height=360, crop=CropBox(x=218, y=0, width=202, height=360)
+    )
+    plan = EditPlan(segments=[Segment(start=0.5, end=2.0)], captions=[],
+                    hook=Segment(start=0.5, end=2.0))
+    eq = FAST.model_copy(deep=True)
+    eq.grade = load_style(mood="serene").grade.model_copy(update={"lut": "", "grain": 0})
+    lut = eq.model_copy(deep=True)
+    lut.grade.lut = str(tmp_path / "serene.cube")
+    media.bake_grade_lut(eq.grade, Path(lut.grade.lut), 17)
+    missing = eq.model_copy(deep=True)
+    missing.grade.lut = str(tmp_path / "gone.cube")
+
+    def picture(style: Style, name: str) -> tuple[NDArray[np.int64], list[str]]:
+        result = render(tmp_path / name, red_then_blue, plan, framing, style,
+                        tmp_path / f"{name}.mp4", preview=True)
+        return (media.grab_frame(Path(result.output.path), 0.7, 54, 96).astype(np.int64),
+                result.warnings)
+
+    (want, _), (got, _), (fallback, notes) = (picture(eq, "eq"), picture(lut, "lut"),
+                                               picture(missing, "missing"))
+    assert np.abs(got - want).mean() < 3
+    assert np.abs(fallback - want).mean() < 1 and any("gone.cube" in n for n in notes)
+
+
+def test_grain_survives_the_final_encode(red_then_blue: Path, tmp_path: Path) -> None:
+    framing = Framing(
+        source_width=640, source_height=360, crop=CropBox(x=218, y=0, width=202, height=360)
+    )
+    plan = EditPlan(segments=[Segment(start=3.5, end=5.0)], captions=[],
+                    hook=Segment(start=3.5, end=5.0))
+    grainy = FAST.model_copy(deep=True)
+    grainy.grade.enabled, grainy.grade.grain = True, 4  # the moods' amount
+
+    def frames(style: Style, name: str) -> list[NDArray[np.int64]]:
+        out = Path(render(tmp_path / name, red_then_blue, plan, framing, style,
+                          tmp_path / f"{name}.mp4", preview=False).output.path)
+        return [_luma_codes(out, t).astype(np.int64) for t in (0.5, 0.8)]  # flat blue
+
+    plain, grain = frames(FAST, "plain"), frames(grainy, "grain")
+    assert np.abs(plain[0] - plain[1]).mean() < 0.3
+    assert np.abs(grain[0] - grain[1]).mean() > 0.4  # a new pattern every frame (0.9 here)
+
+
+def test_steadied_clip_shakes_less(shaky_clip: Path, tmp_path: Path) -> None:
+    from reelbox.shots import camera_shake
+
+    plan = EditPlan(segments=[Segment(start=0.5, end=3.5, kind="scene")], captions=[],
+                    hook=Segment(start=0.5, end=3.5))
+
+    def shake(name: str, steady: bool) -> float:
+        job = tmp_path / name
+        framing = Framing(source_width=640, source_height=360,
+                          crop=CropBox(x=218, y=0, width=202, height=360))
+        if steady:
+            framing.stabilize = "stab/clip_0.trf"
+            media.stab_detect(shaky_clip, job / framing.stabilize, STYLE.stabilize)
+        out = Path(render(job, shaky_clip, plan, framing, FAST, tmp_path / f"{name}.mp4",
+                          preview=True).output.path)
+        frames = media.gray_frames(out, 0.3, 2.4, 10, 192)
+        return float(np.mean(camera_shake(frames)))
+
+    raw, steadied = shake("raw", False), shake("steady", True)
+    assert steadied < raw / 3, (raw, steadied)
+
+
+def test_missing_motion_file_asks_to_rerun_the_frame_stage(
+    shaky_clip: Path, tmp_path: Path
+) -> None:
+    framing = Framing(source_width=640, source_height=360,
+                      crop=CropBox(x=218, y=0, width=202, height=360), stabilize="stab/gone.trf")
+    plan = EditPlan(segments=[Segment(start=0.5, end=3.5, kind="scene")], captions=[])
+    with pytest.raises(StageError, match="--from frame"):
+        render(tmp_path / "j", shaky_clip, plan, framing, FAST, tmp_path / "o.mp4", preview=True)
 
 
 def test_accents_and_callouts_are_written_to_the_captions(tmp_path: Path) -> None:

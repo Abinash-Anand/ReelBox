@@ -17,7 +17,6 @@ from numpy.typing import NDArray
 
 from reelbox import media
 from reelbox.contracts import (
-    CaptionChunk,
     CropBox,
     Drift,
     EditPlan,
@@ -28,16 +27,22 @@ from reelbox.contracts import (
     MediaInfo,
     MotionStyle,
     SafeZone,
+    Shots,
+    ShotSample,
+    ShotStyle,
     SourceClip,
+    StabilizeStyle,
     StageError,
     Zoom,
 )
-from reelbox.timeline import Bounds, piece_starts, to_output
+from reelbox.cues import zooms_of
+from reelbox.shots import camera_shake
+from reelbox.timeline import Bounds, piece_starts
 
 FRAMING_FILE = "framing.json"
+STAB_DIR = "stab"  # vid.stab motion files, one per steadied clip
 TARGET_W, TARGET_H = 9, 16
 DETECT_WIDTH = 640
-SENTENCE_END = (".", "!", "?", "…")
 
 
 @dataclass(frozen=True)
@@ -190,40 +195,6 @@ def size_scale(sizes: list[float], crop: CropBox, style: FramingStyle) -> float:
     return min(max(1.0, style.min_face_share / share), style.max_scale)
 
 
-def _sentence_starts(chunks: list[CaptionChunk]) -> list[int]:
-    starts = [0] if chunks else []
-    for g in range(1, len(chunks)):
-        if chunks[g - 1].lines[-1].rstrip("\"'”“»)]").endswith(SENTENCE_END):
-            starts.append(g)
-    return starts
-
-
-def plan_zooms(plan: EditPlan, motion: MotionStyle) -> list[Zoom]:
-    """A punch-in at new sentences, at most one per zoom_every_s output seconds: the bigger
-    zoom_scale_max on key points (plan.emphasis), zoom_scale_min elsewhere."""
-    if motion.zoom_scale_max <= 1.0 or not plan.captions:
-        return []
-    key = set(plan.emphasis)
-    zooms: list[Zoom] = []
-    last_out = -motion.zoom_every_s
-    chunks = plan.captions
-    for g in _sentence_starts(chunks):
-        scale = motion.zoom_scale_max if g in key else motion.zoom_scale_min
-        start = chunks[g].start
-        start_out = to_output(plan.segments, start)
-        if scale <= 1.0 or start_out - last_out < motion.zoom_every_s:
-            continue
-        end = chunks[g].end
-        for c in chunks[g:]:
-            end = c.end
-            held = to_output(plan.segments, end, not_before=start_out) - start_out
-            if held >= motion.zoom_hold_s or c.lines[-1].endswith(SENTENCE_END):
-                break
-        zooms.append(Zoom(start=start, end=end, scale=scale, ramp_s=motion.zoom_ramp_s))
-        last_out = start_out
-    return zooms
-
-
 def _bounce(t: float, low: float, high: float, speed: float, rising: bool) -> float:
     """Scale after t seconds moving at `speed` between low and high, turning at the ends."""
     span = high - low
@@ -272,11 +243,27 @@ def plan_drifts(
     return drifts
 
 
+Pair = tuple[float, float, float, float]  # two faces: left edge, right edge, mean y, face w
+
+
+def _pair(faces: list[Face], style: FramingStyle) -> Pair | None:
+    """The two biggest faces, when the second is big enough to be a person in the shot (not
+    a passer-by): the box around both."""
+    if len(faces) < 2:
+        return None
+    a, b = sorted(faces, key=lambda f: f.w * f.h, reverse=True)[:2]
+    if b.w * b.h < style.second_face_min_share * a.w * a.h:
+        return None
+    return (min(a.x - a.w / 2, b.x - b.w / 2), max(a.x + a.w / 2, b.x + b.w / 2),
+            (a.y + b.y) / 2, a.w)
+
+
 def detect_path(
     source: Path, width: int, height: int, style: FramingStyle, detector: FaceDetector,
-    sizes: list[float] | None = None,
+    sizes: list[float] | None = None, pairs: list[Pair | None] | None = None,
 ) -> tuple[list[float], list[float | None], list[float | None]]:
-    """Face centre per sampled frame (None: no face). Face heights go into `sizes`."""
+    """Face centre per sampled frame (None: no face). Face heights go into `sizes`; with
+    `pairs`, two people's box per sampled frame (None: not two) in source pixels."""
     dw = min(DETECT_WIDTH, width) // 2 * 2
     dh = max(2, round(dw * height / width / 2) * 2)
     sx, sy = width / dw, height / dh
@@ -288,6 +275,10 @@ def detect_path(
         faces = [f for f in detector.detect(frame)
                  if f.score >= style.min_confidence and f.h * sy >= style.min_face_px]
         times.append(t)
+        if pairs is not None:
+            two = _pair(faces, style)
+            pairs.append(None if two is None
+                         else (two[0] * sx, two[1] * sx, two[2] * sy, two[3] * sx))
         if faces:
             face = _pick(faces, previous)
             previous = (face.x, face.y)
@@ -322,7 +313,8 @@ def plan_framing(
     if detector is None:
         return FramingResult(framing)
     sizes: list[float] = []
-    times, xs, ys = detect_path(source, width, height, style, detector, sizes)
+    pairs: list[Pair | None] = []
+    times, xs, ys = detect_path(source, width, height, style, detector, sizes, pairs)
     times = [offset + t for t in times]
     found = sum(x is not None for x in xs)
     if not times or found / len(times) < style.min_face_ratio:
@@ -331,6 +323,10 @@ def plan_framing(
             framing,
             [f"A face was found in only {share}% of the video, so it uses a centre crop."],
         )
+    together = steady_pairs(pairs, style)
+    if style.two_face_ratio > 0 and \
+            sum(p is not None for p in together) / len(times) >= style.two_face_ratio:
+        return group_framing(framing, times, together, style)
     path = smooth_path(times, _fill_gaps(xs), _fill_gaps(ys), crop.width, style)
     framing = framing.model_copy(update={
         "method": "face",
@@ -340,6 +336,50 @@ def plan_framing(
                           size_scale(sizes, crop, style)),
     })
     return FramingResult(framing)
+
+
+def steady_pairs(pairs: list[Pair | None], style: FramingStyle) -> list[Pair | None]:
+    """The pairs that are two people together: runs of consecutive samples in which the gap
+    between the faces changes by less than group_max_change face widths, lasting at least
+    group_min_run_s. Others become None (a crowd's second face changes every sample)."""
+    out: list[Pair | None] = [None] * len(pairs)
+    need = max(1, round(style.group_min_run_s * style.sample_fps))
+    run: list[int] = []
+    for i, pair in enumerate([*pairs, None]):
+        last = pairs[run[-1]] if run else None
+        if pair is not None and last is not None and \
+                abs((pair[1] - pair[0]) - (last[1] - last[0])) \
+                < style.group_max_change * max(pair[3], last[3]):
+            run.append(i)
+            continue
+        if len(run) >= need:
+            for k in run:
+                out[k] = pairs[k]
+        run = [i] if pair is not None else []
+    return out
+
+
+def group_framing(framing: Framing, times: list[float], pairs: list[Pair | None],
+                  style: FramingStyle) -> FramingResult:
+    """Two people: the crop follows the middle of both faces (frames with one face keep the
+    last middle), with no base zoom; punch-ins are capped so both faces and group_margin stay
+    in. Too far apart for 9:16 (in most frames): the crop sits between them, with a warning."""
+    crop = framing.crop
+    xs = [None if p is None else (p[0] + p[1]) / 2 for p in pairs]
+    ys = [None if p is None else p[2] for p in pairs]
+    path = smooth_path(times, _fill_gaps(xs), _fill_gaps(ys), crop.width, style)
+    widths = sorted(p[1] - p[0] for p in pairs if p is not None)
+    need = widths[int(0.9 * (len(widths) - 1))] + 2 * style.group_margin * crop.width
+    room = crop.width / need  # the largest zoom that still shows both
+    zooms = [z.model_copy(update={"scale": min(z.scale, room)}) for z in framing.zooms
+             if room > 1.001]
+    warnings = [] if room >= 1 else [
+        "The two people are too far apart for a 9:16 frame, so it sits between them."]
+    framing = framing.model_copy(update={
+        "method": "group", "path": path, "face_target_y": style.face_target_y,
+        "base_scale": 1.0, "zooms": zooms,
+    })
+    return FramingResult(framing, warnings)
 
 
 def plan_job_framing(
@@ -354,7 +394,7 @@ def plan_job_framing(
     """Frame each clip on its own: the face where one is clear, else a steady centre crop.
     Clips the plan doesn't use get a centre crop without looking for faces. `motion` adds
     punch-ins and drifts (none without it)."""
-    zooms = plan_zooms(plan, motion) if motion else []
+    zooms = zooms_of(plan, motion) if motion else []
     framings: list[Framing] = []
     warnings: list[str] = []
     for k, clip in enumerate(clips):
@@ -376,3 +416,42 @@ def plan_job_framing(
             prefix = f"{clip.name}: " if len(clips) > 1 else ""
             warnings += [prefix + w for w in result.warnings]
     return JobFraming(clips=framings), warnings
+
+
+def used_shake(samples: list[ShotSample], plan: EditPlan, start: float, end: float
+               ) -> float | None:
+    """Mean shake of the samples inside the clip's planned segments; None if none fall there."""
+    spans = [(seg.start, seg.end) for seg in plan.segments if start - 1e-6 <= seg.start < end]
+    inside = [s.shake for s in samples if any(a - 1e-6 <= s.t < b for a, b in spans)]
+    return statistics.fmean(inside) if inside else None
+
+
+def stabilize_clips(framing: JobFraming, clips: list[SourceClip], bounds: Bounds,
+                    plan: EditPlan, shots: Shots | None, shot_style: ShotStyle,
+                    settings: StabilizeStyle, folder: Path) -> None:
+    """Steady used centre-crop clips that shake more than settings.shake_threshold: record
+    each one's shake and its vid.stab motion file (made once, kept in the job folder).
+    Shake comes from shots.json, measured here for clips it has no samples for (speech)."""
+    for k, (clip, clip_framing) in enumerate(zip(clips, framing.clips, strict=True)):
+        clip_framing.shake, clip_framing.stabilize = None, ""
+        start, end = bounds[k]
+        if not settings.enabled or clip_framing.method != "center":
+            continue
+        if not any(start - 1e-6 <= seg.start < end for seg in plan.segments):
+            continue
+        known = next((c.samples for c in shots.clips if c.clip == k), []) if shots else []
+        if not known:
+            frames = media.gray_frames(Path(clip.path), 0.0, end - start,
+                                       shot_style.sample_fps, shot_style.analysis_px)
+            known = [ShotSample(t=start + i / shot_style.sample_fps, shake=shake)
+                     for i, shake in enumerate(camera_shake(frames))]
+        shake = used_shake(known, plan, start, end)
+        if shake is None:
+            continue
+        clip_framing.shake = round(shake, 4)
+        if shake <= settings.shake_threshold:
+            continue
+        name = f"{STAB_DIR}/clip_{k}_s{settings.shakiness}a{settings.accuracy}.trf"
+        if not (folder / name).is_file():
+            media.stab_detect(Path(clip.path), folder / name, settings)
+        clip_framing.stabilize = name

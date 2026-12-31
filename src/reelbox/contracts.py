@@ -45,6 +45,19 @@ class MediaInfo(BaseModel):
     audio_sample_rate: int | None = None
     video_duration_s: float | None = None  # per stream, when the file says
     audio_duration_s: float | None = None
+    # Colour, as ffprobe reports the video stream (None: not tagged).
+    pix_fmt: str | None = None
+    color_range: str | None = None  # "pc" (full) or "tv" (limited)
+    color_space: str | None = None
+    color_transfer: str | None = None  # smpte2084 = PQ (HDR10), arib-std-b67 = HLG
+    color_primaries: str | None = None
+    bit_depth: int | None = None
+
+    @property
+    def hdr(self) -> Literal["none", "pq", "hlg"]:
+        """Which HDR transfer the clip uses, from its colour tags ("none": SDR or untagged)."""
+        return {"smpte2084": "pq", "arib-std-b67": "hlg"}.get(  # type: ignore[return-value]
+            self.color_transfer or "", "none")
 
 
 class StageRecord(BaseModel):
@@ -97,6 +110,7 @@ class Job(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     output: Output | None = None
     mood: str | None = None  # preset from config/presets/; None = the plain style guide
+    style_patch: dict[str, Any] = Field(default_factory=dict)  # --override/--job-config
     title: str | None = None  # title card text (--title); None = no title card
     length_s: float | None = Field(default=None, gt=0)  # --length: replaces pacing.max_length_s
     brief: str | None = None  # --brief: what to focus on and the vibe, given to the story model
@@ -144,6 +158,8 @@ class Transcript(BaseModel):
     model: str
     words: list[Word]
     fixes: list[str] = Field(default_factory=list)  # proofreading: "old -> new" per fixed word
+    unheard: list[str] = Field(default_factory=list)  # sentences left out: the second opinion
+    # didn't hear them and Whisper wasn't sure (noise turned into words)
 
     @model_validator(mode="after")
     def _words_in_order(self) -> Transcript:
@@ -187,6 +203,13 @@ class PacingStyle(BaseModel):
     scenes: Literal["speechless_clips", "clip_edges"] = "speechless_clips"
     scene_min_s: float = Field(default=2.5, gt=0)  # shorter stretches aren't kept as scenes
     scene_max_s: float = Field(default=6.0, gt=0)  # longer ones are trimmed to this
+    # A long speechless clip gives up to this many scenes (highlights), at least
+    # scene_window_gap_s apart, steadiest first, played in source order.
+    scene_windows: int = Field(default=1, ge=1, le=6)
+    scene_window_gap_s: float = Field(default=2.0, ge=0)
+    # Order of the blocks (hook, speech runs, scenes): "llm" asks the story model for
+    # hook -> build -> payoff with the brief; "source" keeps the recording order.
+    arc: Literal["llm", "source"] = "llm"
     sentence_pause_ms: int = Field(ge=0)  # allowance after . ! ? so points can land
     lead_in_ms: int = Field(ge=0)  # kept before the first word
     tail_ms: int = Field(ge=0)  # kept after the last word
@@ -261,6 +284,9 @@ class RenderStyle(BaseModel):
     final: FinalEncode
     preview: EncodeStyle
     preview_max_fps: float = Field(gt=0)  # previews stay fast
+    # Who draws the Reel: ffmpeg (libass captions, zoompan) or remotion (compositor/, SPEC 38;
+    # falls back to ffmpeg with a warning when Node or the render fails).
+    compositor: Literal["ffmpeg", "remotion"] = "ffmpeg"
     # Video encoder: cpu (libx264), nvenc (NVIDIA GPU) or auto (NVENC when a test encode works).
     # A failed NVENC render is redone with libx264.
     encoder: Literal["auto", "cpu", "nvenc"] = "cpu"
@@ -301,6 +327,17 @@ class FramingStyle(BaseModel):
     # A face smaller than this share of the frame height is zoomed towards it (stage talks
     # filmed from afar); 0 turns it off.
     min_face_share: float = Field(default=0.0, ge=0, lt=1)
+    # Two people (SPEC 33): a second face counts when its area is at least this share of the
+    # biggest. The two are together when the gap between them changes by less than
+    # group_max_change face widths per sample for group_min_run_s or longer (people walking
+    # past a crowd shot change every sample). Together in at least two_face_ratio of the
+    # sampled frames: the crop follows the middle of both faces and keeps group_margin (share
+    # of the crop width) beside them. two_face_ratio 0 turns it off.
+    second_face_min_share: float = Field(default=0.35, gt=0, le=1)
+    group_max_change: float = Field(default=0.5, gt=0)
+    group_min_run_s: float = Field(default=1.5, ge=0)
+    two_face_ratio: float = Field(default=0.30, ge=0, le=1)
+    group_margin: float = Field(default=0.06, ge=0, lt=0.5)
 
 
 class MotionStyle(BaseModel):
@@ -433,6 +470,11 @@ class ProofreadStyle(BaseModel):
     # A fix not on the word list needs the second opinion to have heard the new word, and to
     # look this much like the word it replaces (difflib ratio): no rewrites.
     min_similarity: float = Field(default=0.4, ge=0, le=1)
+    # A sentence is noise, not speech, when its mean word probability is under
+    # unheard_max_probability and the second opinion heard under unheard_max_share of its
+    # words: it is left out (0 = off).
+    unheard_max_probability: float = Field(default=0.0, ge=0, le=1)
+    unheard_max_share: float = Field(default=0.25, ge=0, le=1)
 
 
 class VoiceStyle(BaseModel):
@@ -448,6 +490,16 @@ class VoiceStyle(BaseModel):
     presence_db: float = Field(default=0.0, ge=-12, le=12)  # lift around 3 kHz: clarity
 
 
+class ColorStyle(BaseModel):
+    """HDR (PQ/HLG) clips are tone mapped to bt709 SDR before the grade (SPEC 30)."""
+
+    # ffmpeg tonemap curve; "none" leaves HDR clips washed out. mobius kept mid-tones closest
+    # to the SDR picture on PQ and HLG test clips (hable came out ~20% darker on PQ).
+    tonemap: Literal["mobius", "hable", "reinhard", "clip", "none"] = "mobius"
+    npl: float = Field(default=100, gt=0)  # nits that map to SDR white before the curve
+    desat: float = Field(default=0.0, ge=0)  # desaturate highlights above this; 0 = off
+
+
 class GradeStyle(BaseModel):
     """The colour grade, applied to the whole Reel before captions and graphics are drawn."""
 
@@ -459,6 +511,45 @@ class GradeStyle(BaseModel):
     temperature: float = Field(default=6500, ge=2000, le=12000)  # kelvin; lower = warmer
     vignette: float = Field(default=0.0, ge=0.0, le=1.2)  # lens angle in radians; 0 = off
     sharpen: float = Field(default=0.0, ge=0.0, le=1.5)  # unsharp luma amount; 0 = off
+    # A .cube 3D LUT (relative to the style file's folder) replaces contrast, saturation,
+    # brightness, gamma and temperature; missing: a warning and those are used (SPEC 31).
+    lut: str = ""
+    lut_strength: float = Field(default=1.0, ge=0.0, le=1.0)  # mix with the ungraded picture
+    grain: float = Field(default=0.0, ge=0.0, le=20.0)  # temporal luma grain; 3 = subtle
+
+
+class CueStyle(BaseModel):
+    """Motion-graphic cues (SPEC 37): keyword pops and stat cards, drawn in the safe zone."""
+
+    enabled: bool = True
+    llm: bool = True  # GWDG picks the pop words and cards (rules when it can't)
+    pops_per_min: float = Field(default=3.0, ge=0)  # 0 turns keyword pops off
+    pop_s: float = Field(default=1.0, gt=0)
+    pop_gap_s: float = Field(default=4.0, ge=0)  # output seconds between pops at least
+    pop_font_size: int = Field(default=120, ge=20)
+    pop_y: float = Field(default=0.30, ge=0, le=1)  # pop centre: share down the safe zone
+    cards_max: int = Field(default=2, ge=0)
+    card_s: float = Field(default=2.0, gt=0)
+    card_font_size: int = Field(default=72, ge=20)
+    card_y: float = Field(default=0.06, ge=0, le=1)  # card top: share down the safe zone
+    card_box_color: str = "#111111"
+    card_box_opacity: float = Field(default=0.7, ge=0, le=1)
+    ramp_s: float = Field(default=0.6, ge=0)  # speed ramp into slow motion
+
+
+class StabilizeStyle(BaseModel):
+    """Shaky scenery is steadied with vid.stab (SPEC 32): only used centre-crop clips, never
+    face-tracked ones (steadying a selfie makes the face swim)."""
+
+    enabled: bool = True
+    # mean shake (ShotSample units) over the used part above which a clip is steadied; steady
+    # scenery measured 0.02-0.11, a handheld walk 0.95, walking with a phone 3-8
+    shake_threshold: float = Field(default=0.3, ge=0)
+    shakiness: int = Field(default=5, ge=1, le=10)  # vidstabdetect: how shaky the video is
+    accuracy: int = Field(default=15, ge=1, le=15)
+    smoothing: int = Field(default=15, ge=0)  # frames each side the camera path is averaged
+    optzoom: Literal[0, 1, 2] = 1  # 1: one fixed zoom that hides the moving borders
+    interpol: Literal["no", "linear", "bilinear", "bicubic"] = "bicubic"
 
 
 class ShotStyle(BaseModel):
@@ -495,6 +586,138 @@ class PostStyle(BaseModel):
     max_caption_chars: int = Field(default=600, ge=50, le=2200)
 
 
+Bezier = tuple[float, float, float, float]  # CSS cubic-bezier(x1, y1, x2, y2)
+
+
+class CompositorStyle(BaseModel):
+    """The Remotion compositor (SPEC 38): look of the camera, captions and overlays."""
+
+    punch_ease: Bezier = (0.33, 0.0, 0.2, 1.0)  # zoom punches in and out
+    drift_ease: Bezier = (0.45, 0.0, 0.55, 1.0)  # Ken Burns drifts over scenes
+    active_scale: float = Field(default=1.12, ge=1, le=1.6)  # the spoken word, sprung
+    caption_rise_px: int = Field(default=24, ge=0)  # a caption springs up this far
+    scrim_opacity: float = Field(default=0.55, ge=0, le=1)  # 0 = no scrim behind captions
+    scrim_height: float = Field(default=0.34, gt=0, le=1)  # share of the frame, from the bottom
+    progress_bar: bool = True
+    progress_px: int = Field(default=6, ge=1)
+    card_slide_px: int = Field(default=160, ge=0)  # stat cards slide in from the left
+    pop_from: float = Field(default=0.55, gt=0, le=1)  # keyword pops spring from this scale
+    whip_blur_px: float = Field(default=60, ge=0)  # whip-pan smear at its fastest
+    blur_px: float = Field(default=40, ge=0)  # directional-blur transition at its start
+    scale_fade_from: float = Field(default=1.15, ge=1)  # zoom transition starts this big
+    plate_crf: int = Field(default=12, ge=0, le=30)  # ffmpeg plates (x264, kept for reruns)
+    video_crf: int = Field(default=10, ge=1, le=30)  # Remotion's output, re-encoded after
+    concurrency: int | None = Field(default=None, ge=1)  # Remotion browser tabs; None: its own
+    timeout_s: int = Field(default=3600, gt=0)
+
+
+class CameraMove(BaseModel):
+    """A zoom over the plate, frames relative to the piece's first frame. Punches add up
+    (scale is the peak, eased in and out over `ramp`); a drift goes from scale_from to
+    scale_to and multiplies the result."""
+
+    kind: Literal["punch", "drift"]
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+    scale_from: float = Field(default=1.0, ge=1)
+    scale_to: float = Field(ge=1)
+    ramp: int = Field(default=0, ge=0)
+
+
+class PlateProps(BaseModel):
+    """One piece: its ffmpeg plate, where it plays, and the camera over it."""
+
+    src: str  # file in the public folder
+    start: int = Field(ge=0)  # composition frame of its first frame
+    frames: int = Field(ge=1)
+    width: int = Field(gt=0)  # plate pixels
+    height: int = Field(gt=0)
+    box_width: float = Field(gt=0)  # zoom-1 crop box in plate pixels (fills the canvas)
+    box_height: float = Field(gt=0)
+    track: list[tuple[float, float]] = Field(min_length=1)  # box top-left per frame (1: still)
+    anchor_y: float = Field(default=0.5, ge=0, le=1)  # zooms keep this height of the box still
+    moves: list[CameraMove] = Field(default_factory=list)
+    transition: Literal["none", "crossfade", "dip", "zoom", "whip", "blur"] = "none"
+    overlap: int = Field(default=0, ge=0)  # frames it plays over the piece before
+
+
+class CaptionWordProps(BaseModel):
+    text: str
+    start: int = Field(ge=0)  # frame it is spoken (lit from here to the next word)
+    accent: bool = False
+
+
+class CaptionProps(BaseModel):
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+    lines: list[list[CaptionWordProps]] = Field(min_length=1)
+    font_size: int = Field(gt=0)
+    pop: float = Field(default=1.0, ge=1)  # accent pop scale
+
+
+class OverlayProps(BaseModel):
+    kind: Literal["keyword_pop", "stat_card"]
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+    text: str
+
+
+class BrollProps(BaseModel):
+    src: str
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+    photo: bool = False
+    fade: int = Field(default=0, ge=0)
+
+
+class TitleProps(BaseModel):
+    lines: list[str] = Field(min_length=1)
+    font_size: int = Field(gt=0)
+    top: float  # canvas px
+    end: int = Field(ge=0)
+    fade_in: int = Field(default=0, ge=0)
+    fade_out: int = Field(default=0, ge=0)
+    outline_px: float = Field(default=0, ge=0)
+    blur: float = Field(default=0, ge=0)
+
+
+class CompositorProps(BaseModel):
+    """compositor/props.json: everything the Remotion composition draws. Times are frames
+    of the composition, positions canvas pixels (1080x1920)."""
+
+    fps: float = Field(gt=0)
+    frames: int = Field(ge=1)
+    width: int = 1080
+    height: int = 1920
+    font_src: str  # caption font file in the public folder
+    font_family: str
+    safe_left: float
+    safe_top: float
+    safe_right: float
+    safe_bottom: float
+    caption_color: str
+    highlight_color: str
+    highlight: bool
+    accent_color: str
+    outline_color: str
+    outline_px: float
+    shadow_px: float
+    line_spacing: float
+    captions_reserve: float  # canvas px above the safe bottom kept for captions
+    look: CompositorStyle
+    pop_font_size: int
+    pop_y: float  # canvas px, the pop's centre
+    card_font_size: int
+    card_box_color: str
+    card_box_opacity: float
+    vignette: float = 0.0  # lens angle (radians) as in the grade; 0 = none
+    plates: list[PlateProps] = Field(min_length=1)
+    captions: list[CaptionProps] = Field(default_factory=list)
+    overlays: list[OverlayProps] = Field(default_factory=list)
+    broll: list[BrollProps] = Field(default_factory=list)
+    title: TitleProps | None = None
+
+
 class Style(BaseModel):
     """The style guide, loaded from config/style.yaml, with a mood's overrides merged in."""
 
@@ -509,7 +732,11 @@ class Style(BaseModel):
     graphics: GraphicsStyle = Field(default_factory=GraphicsStyle)
     voice: VoiceStyle = Field(default_factory=VoiceStyle)
     grade: GradeStyle = Field(default_factory=GradeStyle)
+    color: ColorStyle = Field(default_factory=ColorStyle)
     shots: ShotStyle = Field(default_factory=ShotStyle)
+    stabilize: StabilizeStyle = Field(default_factory=StabilizeStyle)
+    cues: CueStyle = Field(default_factory=CueStyle)
+    compositor: CompositorStyle = Field(default_factory=CompositorStyle)
     broll: BrollStyle = Field(default_factory=BrollStyle)
     post: PostStyle = Field(default_factory=PostStyle)
     proofread: ProofreadStyle = Field(default_factory=ProofreadStyle)
@@ -527,6 +754,7 @@ class Segment(BaseModel):
     end: float = Field(ge=0)
     kind: Literal["speech", "scene"] = "speech"  # scenes are speechless picture, cut at ends only
     speed: float = Field(default=1.0, gt=0, le=1)  # below 1: slow motion (scenes only)
+    beat: Literal["hook", "build", "payoff"] | None = None  # its place in the story arc
 
     @model_validator(mode="after")
     def _positive(self) -> Segment:
@@ -611,6 +839,29 @@ class Accent(BaseModel):
     word: int = Field(ge=0)
 
 
+CueKind = Literal["zoom_punch", "keyword_pop", "stat_card", "broll_cut", "speed_ramp"]
+
+
+class Cue(BaseModel):
+    """A motion-graphic cue from start to end (joined source seconds), anchored to a word
+    (`word`, Transcript index) or a scene start."""
+
+    kind: CueKind
+    start: float = Field(ge=0)
+    end: float = Field(ge=0)
+    word: int | None = None
+    text: str = ""  # keyword_pop: the word; stat_card: the card; broll_cut: what it shows
+    scale: float = Field(default=1.0, ge=1)  # zoom_punch
+    speed: float = Field(default=1.0, gt=0, le=1)  # speed_ramp: the slow speed it reaches
+    ramp_s: float = Field(default=0.0, ge=0)  # zoom_punch / speed_ramp: easing in
+
+    @model_validator(mode="after")
+    def _positive(self) -> Cue:
+        if self.end <= self.start:
+            raise ValueError(f"cue ends ({self.end}) at or before it starts ({self.start})")
+        return self
+
+
 class EditPlan(BaseModel):
     """Stored as jobs/<id>/edit_plan.json. Segments are in output order."""
 
@@ -623,6 +874,7 @@ class EditPlan(BaseModel):
     emphasis: list[int] = Field(default_factory=list)  # key-point caption chunks, by index
     accents: list[Accent] = Field(default_factory=list)
     broll: list[BrollShot] = Field(default_factory=list)
+    cues: list[Cue] | None = None  # None: planned before cues existed
 
     @property
     def duration(self) -> float:
@@ -697,12 +949,14 @@ class Framing(BaseModel):
     source_width: int = Field(gt=0)
     source_height: int = Field(gt=0)
     crop: CropBox
-    method: str = "center"  # "center" or "face"
+    method: str = "center"  # "center", "face" or "group" (two people, framed together)
     path: list[FacePoint] = Field(default_factory=list)
     face_target_y: float = 0.5
     base_scale: float = Field(default=1.0, ge=1)
     zooms: list[Zoom] = Field(default_factory=list)
     drifts: list[Drift] = Field(default_factory=list)
+    shake: float | None = None  # mean camera shake over the used part (centre crops)
+    stabilize: str = ""  # vid.stab motion file, relative to the job folder; "" = as shot
 
 
 class JobFraming(BaseModel):

@@ -97,6 +97,25 @@ def test_grade_filter_builds_only_the_steps_turned_on() -> None:
     assert punchy.startswith("eq=contrast=1.1:") and punchy.endswith("unsharp=5:5:0.6:5:5:0")
 
 
+def test_grade_uses_a_lut_when_its_file_exists(tmp_path: Path) -> None:
+    from reelbox.contracts import GradeStyle
+
+    cube = tmp_path / "C dir" / "look.cube"
+    cube.parent.mkdir()
+    cube.write_text("LUT_3D_SIZE 2\n" + "0 0 0\n" * 8, encoding="utf-8")
+    base = GradeStyle(enabled=True, contrast=1.1, temperature=5600, vignette=0.5, grain=3)
+    full = media.grade_filter(base.model_copy(update={"lut": str(cube)}))
+    assert full.startswith(f"lut3d=file={media.filter_path(cube)}:interp=tetrahedral,")
+    assert "eq=" not in full and "colortemperature" not in full
+    assert full.endswith("vignette=angle=0.5,noise=c0s=3:c0f=t")
+    half = media.grade_filter(base.model_copy(update={"lut": str(cube), "lut_strength": 0.6}))
+    assert half.startswith("split[gr_a][gr_b];[gr_b]lut3d=") and "all_opacity=0.6" in half
+    missing = media.grade_filter(base.model_copy(update={"lut": str(tmp_path / "gone.cube")}))
+    assert missing.startswith("eq=contrast=1.1:") and "colortemperature" in missing
+    if ":" in str(cube):  # Windows drive letter: the colon is escaped, the path quoted
+        assert media.filter_path(cube).startswith("'") and "\\:" in media.filter_path(cube)
+
+
 def test_voice_cleanup_runs_inside_the_loudness_pass(speech_clip: Path, tmp_path: Path) -> None:
     from reelbox.contracts import VoiceStyle
 

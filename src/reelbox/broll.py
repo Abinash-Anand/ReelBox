@@ -55,7 +55,8 @@ def describe(
         saved = (folder / ANSWERS_DIR / f"broll_{n}.json").is_file()
         answer: dict[str, Any] | None = None
         if client is not None or saved:
-            stills = [Attachment("image", media.proxy_still(path, t, style.llm.frame_height))
+            stills = [Attachment("image", media.proxy_still(path, t, style.llm.frame_height,
+                                                          style.color))
                       for t in times]
             user = f"{'Photo' if is_photo(path) else 'Clip'}: {path.name}"
             answer = ask_cached(client, folder, f"broll_{n}", DESCRIBE_SYSTEM, user,

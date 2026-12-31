@@ -9,11 +9,19 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
-from reelbox import broll, evaluate, proofread, shots
-from reelbox.config import job_style, load_clip_set, load_style
+from reelbox import broll, cues, evaluate, proofread, shots
+from reelbox.config import (
+    job_style,
+    load_clip_set,
+    load_style,
+    merge_patch,
+    parse_override,
+    read_patch,
+)
 from reelbox.contracts import (
     CachedPick,
     EditPlan,
@@ -23,6 +31,7 @@ from reelbox.contracts import (
     JobStatus,
     OutputFormat,
     PacingStyle,
+    Segment,
     Shots,
     StageError,
     StageRecord,
@@ -33,7 +42,7 @@ from reelbox.contracts import (
     Verdicts,
     utc_now,
 )
-from reelbox.llm import LLMClient, LLMError
+from reelbox.llm import LLMClient, LLMError, ask_cached
 from reelbox.stages import frame, ingest, plan, post, render, transcribe
 from reelbox.store import job_dir, list_jobs, load_artifact, load_job, save_artifact, save_job
 from reelbox.timeline import clip_bounds, output_duration, overlaps
@@ -73,6 +82,11 @@ def make_llm(style: Style) -> LLMClient | None:
     return LLMClient.from_env(style.llm)
 
 
+def make_director(style: Style) -> LLMClient | None:
+    """The client that orders the story arc and picks on-screen words (tests replace it)."""
+    return LLMClient.from_env(style.llm)
+
+
 def make_proofreader(style: Style) -> LLMClient | None:
     """The client for proofreading (tests replace it separately from the story model)."""
     return LLMClient.from_env(style.llm)
@@ -94,7 +108,7 @@ StageFn = Callable[[Job, StageContext], list[str]]
 
 def _stage_ingest(job: Job, ctx: StageContext) -> list[str]:
     job.media = ingest.check_input(job)
-    return []
+    return ingest.hdr_warnings(job)
 
 
 def _ensure_media(job: Job) -> None:
@@ -120,7 +134,7 @@ def _stage_transcribe(job: Job, ctx: StageContext) -> list[str]:
         ctx.style.llm.plan_model, wav.read_bytes() if wav.is_file() else None, client,
         ctx.refresh_llm,
     )
-    if checked.transcript.fixes:
+    if checked.transcript.fixes or checked.transcript.unheard:
         save_artifact(folder, transcribe.TRANSCRIPT_FILE, checked.transcript)
     return result.warnings + checked.warnings
 
@@ -158,11 +172,17 @@ def _stage_plan(job: Job, ctx: StageContext) -> list[str]:
             speech = plan.plan_edit(transcript, pacing, ctx.style.captions)
     target = ctx.style.pacing.max_length_s
     budget = target
+    arc: list[tuple[str, plan.Beat]] | None = None
     for _ in range(LENGTH_PASSES):  # transitions overlap pieces: scenes fill what they take
         full = ctx.style.pacing.model_copy(update={"max_length_s": budget})
         result = plan.with_scenes(speech, scenes, bounds, transcript, full,
                                   ctx.style.captions.min_duration_s, looks)
-        held = plan.hold_short_captions(result.plan, transcript, bounds,
+        if arc is None:  # decided once; later passes only shorten scenes
+            arc, told = _story_arc(folder, result.plan, bounds, transcript, scenes, ctx,
+                                   job.brief, seen)
+            notes += told
+        arranged = plan.arrange(result.plan, bounds, transcript.words, scenes, arc)
+        held = plan.hold_short_captions(arranged, transcript, bounds,
                                         ctx.style.captions.min_duration_s)
         edit = plan.with_look(held, bounds, ctx.style.transitions, ctx.style.graphics,
                               ctx.style.captions.min_duration_s)
@@ -179,8 +199,64 @@ def _stage_plan(job: Job, ctx: StageContext) -> list[str]:
             make_llm(ctx.style), ctx.refresh_llm)
         edit = edit.model_copy(update={"broll": overlays})
         notes += told
+    picks, told = _cue_picks(folder, edit, transcript, ctx)
+    notes += told
+    edit = edit.model_copy(update={"cues": cues.plan_cues(
+        edit, transcript, ctx.style.motion, ctx.style.cues, picks)})
     save_artifact(folder, plan.PLAN_FILE, edit)
     return notes + result.warnings
+
+
+def _cue_picks(folder: Path, edit: EditPlan, transcript: Transcript, ctx: StageContext,
+               ) -> tuple[tuple[list[int], list[tuple[int, str]]] | None, list[str]]:
+    """GWDG's keyword pops and stat cards (llm/cues.json), or None for the rules."""
+    style = ctx.style
+    if not (style.cues.enabled and style.cues.llm and style.llm.enabled) or \
+            not cues.kept_words(edit, transcript):
+        return None, []
+    minutes = sum(s.played for s in edit.segments) / 60
+    system, user = cues.cue_prompt(edit, transcript, style.cues, minutes)
+    try:
+        answer = ask_cached(make_director(style), folder, cues.CUES_ANSWER, system, user,
+                            style.llm.plan_model, refresh=ctx.refresh_llm)
+    except LLMError as err:
+        return None, [f"Picking the on-screen words failed ({err}); the rules picked them."]
+    if answer is None:
+        return None, []
+    picks = cues.read_cue_answer(answer, edit, transcript)
+    if picks is None:
+        return None, ["The model's on-screen words didn't fit; the rules picked them."]
+    return picks, []
+
+
+ARC_MIN_BLOCKS = 3  # fewer blocks: nothing to arrange
+
+
+def _story_arc(
+    folder: Path, edit: EditPlan, bounds: list[tuple[float, float]], transcript: Transcript,
+    scenes: list[Segment], ctx: StageContext, brief: str | None, seen: Shots | None,
+) -> tuple[list[tuple[str, plan.Beat]], list[str]]:
+    """Hook -> build -> payoff for the plan's blocks: GWDG's order for the brief (cached in
+    llm/arc.json), else the recording order (with a warning when asking went wrong)."""
+    style = ctx.style
+    blocks = plan.plan_blocks(edit, bounds, transcript.words, scenes)
+    kept = plan.source_arc(blocks)
+    if style.pacing.arc != "llm" or not style.llm.enabled or len(blocks) < ARC_MIN_BLOCKS:
+        return kept, []
+    notes = {c.clip: c.description for c in seen.clips if c.description} if seen else {}
+    system, user = plan.arc_prompt(blocks, brief, notes)
+    try:
+        answer = ask_cached(make_director(style), folder, plan.ARC_ANSWER, system, user,
+                            style.llm.plan_model, refresh=ctx.refresh_llm)
+    except LLMError as err:
+        return kept, [f"Ordering the story failed ({err}); the recording order is kept."]
+    if answer is None:  # no key: the story pick already said so
+        return kept, []
+    arc = plan.read_arc(answer, blocks)
+    if arc is None:
+        return kept, ["The model's story order didn't fit the clips; the recording order "
+                      "is kept."]
+    return arc, []
 
 
 LENGTH_PASSES = 4  # plan passes to fill the length despite transition overlaps
@@ -240,6 +316,9 @@ def _stage_frame(job: Job, ctx: StageContext) -> list[str]:
         job.sources, clip_bounds(job.sources), edit, ctx.style.framing, ctx.style.safe_zone,
         make_face_detector(ctx.style), ctx.style.motion,
     )
+    frame.stabilize_clips(framing, job.sources, clip_bounds(job.sources), edit,
+                          _optional(folder, shots.SHOTS_FILE, Shots), ctx.style.shots,
+                          ctx.style.stabilize, folder)
     save_artifact(folder, frame.FRAMING_FILE, framing)
     return warnings
 
@@ -386,9 +465,22 @@ def _report(job: Job) -> int:
     return 1
 
 
-def _context(args: argparse.Namespace, mood: str | None) -> StageContext:
+def style_patch(args: argparse.Namespace, kept: dict[str, Any] | None = None
+                ) -> dict[str, Any]:
+    """A job's style patch: what it kept, then --job-config, then each --override."""
+    patch = dict(kept or {})
+    if getattr(args, "job_config", None):
+        patch = merge_patch(patch, read_patch(args.job_config))
+    for text in getattr(args, "override", None) or []:
+        patch = merge_patch(patch, parse_override(text))
+    return patch
+
+
+def _context(args: argparse.Namespace, mood: str | None,
+             patch: dict[str, Any] | None = None) -> StageContext:
     ctx = StageContext(
-        jobs_root=args.jobs_dir, style=load_style(args.style, mood), out_dir=args.out_dir,
+        jobs_root=args.jobs_dir, style=load_style(args.style, mood, patch),
+        out_dir=args.out_dir,
         preview=getattr(args, "preview", False),
         refresh_llm=getattr(args, "refresh_llm", False),
         resolution=getattr(args, "resolution", None),
@@ -481,19 +573,25 @@ def make_reel(video: Path | list[Path], args: argparse.Namespace, new_version: b
     Shared by `run` and `watch`."""
     jobs_root: Path = args.jobs_dir
     try:
-        ctx = _context(args, args.mood)
+        patch = style_patch(args)
+        ctx = _context(args, args.mood, patch)
         result = ingest.create_job(video, jobs_root, new_version=new_version, name=name)
-        if result.resumed and args.mood is None and result.job.mood:
-            ctx = _context(args, result.job.mood)  # an unfinished job keeps its mood
+        if result.resumed:  # an unfinished job keeps its mood and overrides
+            patch = style_patch(args, result.job.style_patch)
+            ctx = _context(args, args.mood or result.job.mood, patch)
     except StageError as err:
         print(f"Can't start: {err}", file=sys.stderr)
         return 1
     done = result.duplicate_of
     if done is not None and done.output and done.output.kind == "preview" and not ctx.preview:
-        if args.mood is None and done.mood:
-            ctx = _context(args, done.mood)  # the final matches the preview's mood
-        same_mood = ctx.style.mood == done.mood
-        done.mood = ctx.style.mood
+        patch = style_patch(args, done.style_patch)
+        try:  # the final matches the preview's mood and overrides
+            ctx = _context(args, args.mood or done.mood, patch)
+        except StageError as err:
+            print(f"Can't start: {err}", file=sys.stderr)
+            return 1
+        same_mood = ctx.style.mood == done.mood and patch == done.style_patch
+        done.mood, done.style_patch = ctx.style.mood, patch
         _job_options(done, args)
         if _should_ask(ctx, watching) and not _ask_format(ctx):
             return 130
@@ -509,7 +607,7 @@ def make_reel(video: Path | list[Path], args: argparse.Namespace, new_version: b
             print(f"  For the {args.mood} mood: "
                   f"reelbox --mood {args.mood} run --new-version <video>")
         return 0
-    result.job.mood = ctx.style.mood
+    result.job.mood, result.job.style_patch = ctx.style.mood, patch
     _job_options(result.job, args)
     if _should_ask(ctx, watching) and not _ask_format(ctx):
         return 130
@@ -565,7 +663,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
         print(f"Can't watch {folder}: it isn't a folder.", file=sys.stderr)
         return 1
     try:
-        settings = _context(args, args.mood).style.watch  # checks --resolution/--fps too
+        settings = _context(args, args.mood, style_patch(args)).style.watch  # checks flags
     except StageError as err:
         print(f"Can't start: {err}", file=sys.stderr)
         return 1
@@ -611,7 +709,8 @@ def cmd_rerun(args: argparse.Namespace) -> int:
         print(f"No job called {args.job_id}. List jobs with: reelbox status", file=sys.stderr)
         return 1
     try:
-        ctx = _context(args, args.mood or job.mood)  # a rerun keeps the job's mood
+        patch = style_patch(args, job.style_patch)  # new overrides go on top of the job's
+        ctx = _context(args, args.mood or job.mood, patch)  # a rerun keeps the job's mood
     except StageError as err:
         print(f"Can't start: {err}", file=sys.stderr)
         return 1
@@ -619,7 +718,9 @@ def cmd_rerun(args: argparse.Namespace) -> int:
         print(f"Switching {job.id} to the {args.mood} mood.")
         if args.from_stage in ("frame", "render"):
             print("  Pacing and captions change only from the plan stage: --from plan")
-    job.mood = ctx.style.mood
+    if patch != job.style_patch:
+        print(f"Style overrides for {job.id}: {patch}")
+    job.mood, job.style_patch = ctx.style.mood, patch
     changes_plan = any(getattr(args, k, None) is not None for k in ("length", "brief", "broll"))
     _job_options(job, args)
     if changes_plan and args.from_stage in ("frame", "render"):
@@ -664,7 +765,8 @@ def _score(job_id: str, jobs_root: Path, args: argparse.Namespace, label: str,
         job = load_job(jobs_root, job_id)
     except FileNotFoundError:
         raise StageError(f"No job called {job_id}.", "List jobs with: reelbox status") from None
-    style = job_style(load_style(args.style, args.mood or job.mood), job)
+    style = job_style(load_style(args.style, args.mood or job.mood,
+                                 style_patch(args, job.style_patch)), job)
     folder = job_dir(jobs_root, job.id)
     report = evaluate.evaluate(job, folder, style, label)
     evaluate.save_report(folder, report)
@@ -690,7 +792,9 @@ def _eval_one(args: argparse.Namespace, label: str) -> int:
           f"({report.kind}, style {report.style_digest[:12]}).")
     if args.against:
         before = evaluate.load_report(folder, args.against)
-        style = load_style(args.style, args.mood or load_job(jobs_root, report.job_id).mood)
+        kept = load_job(jobs_root, report.job_id)
+        style = load_style(args.style, args.mood or kept.mood,
+                           style_patch(args, kept.style_patch))
         rows = evaluate.compare(before, report, style.eval.same_within)
         print(f"  {'':<24}{args.against:>12}{label:>16}")
         for row in rows:
@@ -754,7 +858,7 @@ def cmd_verdict(args: argparse.Namespace) -> int:
     jobs_root: Path = args.jobs_dir
     try:
         job = load_job(jobs_root, args.job_id)
-        style = job_style(load_style(args.style, job.mood), job)
+        style = job_style(load_style(args.style, job.mood, job.style_patch), job)
     except FileNotFoundError:
         print(f"No job called {args.job_id}. List jobs with: reelbox status", file=sys.stderr)
         return 1
@@ -794,6 +898,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mood", default=None,
                         help="preset from config/presets/, e.g. crisp or calm "
                              "(default: the plain style guide; rerun keeps the job's mood)")
+    parser.add_argument("--override", action="append", default=None, metavar="KEY=VALUE",
+                        help="change one style setting for this job, e.g. "
+                             "pacing.scene_max_s=14 (repeatable; the job keeps it)")
+    parser.add_argument("--job-config", type=Path, default=None, metavar="PATCH.yaml",
+                        help="a partial style file for this job (the job keeps it)")
     sub = parser.add_subparsers(dest="command", required=True)
 
     run = sub.add_parser("run", help="make a Reel from a recording")

@@ -273,6 +273,9 @@ def evaluate(job: Job, job_dir: Path, style: Style, label: str) -> EvalReport:
     info = media.probe(reel)
     hard["size"] = (info.width, info.height) == (width, height)
     hard["fps"] = abs(info.fps - fps) < 0.01
+    hard["output_color"] = (info.pix_fmt, info.color_range, info.color_space,
+                            info.color_transfer, info.color_primaries) == (
+        "yuv420p", "tv", "bt709", "bt709", "bt709")  # SPEC 29: bt709 limited range, tagged
     if info.video_duration_s is not None and info.audio_duration_s is not None:
         hard["av_sync"] = abs(info.video_duration_s - info.audio_duration_s) <= 1 / fps
     else:
@@ -415,8 +418,9 @@ def face_in_frame_share(
     None: nothing to check. Looks at the output itself: the crop is centred on the face
     path by construction."""
     ev = style.eval
+    tracked = ("face", "group")
     pieces = [s for s in segments
-              if s.kind == "speech" and framing.clips[clip_at(bounds, s.start)].method == "face"]
+              if s.kind == "speech" and framing.clips[clip_at(bounds, s.start)].method in tracked]
     if not pieces:
         return None
     pieces = pieces[::max(1, math.ceil(len(pieces) / ev.face_checks_max))]

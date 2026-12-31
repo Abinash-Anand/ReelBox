@@ -89,7 +89,8 @@ def measure_shots(
             times = [(i + 0.5) * duration / n for i in range(n)]
             system, user = look_prompt(times)
             try:
-                stills = [Attachment("image", media.proxy_still(path, t, style.llm.frame_height))
+                stills = [Attachment("image", media.proxy_still(path, t, style.llm.frame_height,
+                                                          style.color))
                           for t in times]
                 answer = ask_cached(asking, folder, f"shots_{k}", system, user,
                                     style.llm.vision_model, stills, refresh)

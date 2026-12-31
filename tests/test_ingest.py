@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from reelbox.contracts import JobStatus, StageError
-from reelbox.stages.ingest import check_input, create_job, file_hash
+from reelbox.stages.ingest import check_input, create_job, file_hash, hdr_warnings
 from reelbox.store import save_job
 
 
@@ -79,3 +79,14 @@ def test_clips_in_another_order_are_another_job(clips: dict[str, Path], tmp_path
     assert a.source_hash != b.source_hash and a.source_name == "talk+1"
     assert [c.name for c in a.sources] == ["talk", "other"]
     assert create_job([clips["ok"]], tmp_path).job.source_hash == file_hash(clips["ok"])
+
+
+def test_hdr_clips_are_named_in_a_warning(
+    sdr_and_pq: tuple[Path, Path], tmp_path: Path
+) -> None:
+    sdr, pq = sdr_and_pq
+    note = "pq is HDR (HDR10/PQ); it is tone mapped to SDR."
+    for clip, expected in [(sdr, []), (pq, [note])]:
+        job = create_job(clip, tmp_path / clip.stem).job
+        check_input(job)
+        assert hdr_warnings(job) == expected

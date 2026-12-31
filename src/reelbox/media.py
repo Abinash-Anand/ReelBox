@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -17,11 +18,13 @@ import numpy as np
 from numpy.typing import NDArray
 
 from reelbox.contracts import (
+    ColorStyle,
     CropBox,
     EncodeStyle,
     GradeStyle,
     MediaInfo,
     RenderStyle,
+    StabilizeStyle,
     StageError,
     VoiceStyle,
 )
@@ -95,7 +98,51 @@ def probe(path: Path) -> MediaInfo:
         audio_sample_rate=int(audio["sample_rate"]) if audio and audio.get("sample_rate") else None,
         video_duration_s=_seconds(video.get("duration")),
         audio_duration_s=_seconds(audio.get("duration")) if audio else None,
+        pix_fmt=_tag(video, "pix_fmt"),
+        color_range=_tag(video, "color_range"),
+        color_space=_tag(video, "color_space"),
+        color_transfer=_tag(video, "color_transfer"),
+        color_primaries=_tag(video, "color_primaries"),
+        bit_depth=_bit_depth(video),
     )
+
+
+def tonemap_filter(hdr: str, color: ColorStyle | None) -> str:
+    """Filters taking an HDR (PQ/HLG) picture to bt709 SDR in limited range, yuv420p; "" for
+    SDR clips or tonemap none. Linear light, primaries to bt709, the curve, then bt709 again."""
+    if hdr == "none" or color is None or color.tonemap == "none":
+        return ""
+    return (f"zscale=t=linear:npl={color.npl:g},format=gbrpf32le,zscale=p=bt709,"
+            f"tonemap=tonemap={color.tonemap}:desat={color.desat:g},"
+            f"zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+
+
+def source_tonemap(path: Path, color: ColorStyle | None) -> str:
+    """tonemap_filter for a file, probing its transfer once (cached by path and mtime)."""
+    if color is None or color.tonemap == "none":
+        return ""
+    return tonemap_filter(_hdr_of(str(path), path.stat().st_mtime), color)
+
+
+@functools.lru_cache(maxsize=64)
+def _hdr_of(path: str, mtime: float) -> str:
+    return probe(Path(path)).hdr
+
+
+def _tag(stream: dict[str, Any], key: str) -> str | None:
+    value = stream.get(key)
+    return str(value) if value not in (None, "", "unknown") else None
+
+
+def _bit_depth(stream: dict[str, Any]) -> int | None:
+    """Bits per sample: the stream's own figure, else read from the pixel format (p10le: 10)."""
+    raw = stream.get("bits_per_raw_sample")
+    if isinstance(raw, (int, str)) and str(raw).isdigit():
+        return int(raw)
+    match = re.search(r"p(\d{2})(le|be)$", str(stream.get("pix_fmt", "")))
+    if match:
+        return int(match.group(1))
+    return 8 if stream.get("pix_fmt") else None
 
 
 def _seconds(value: object) -> float | None:
@@ -291,21 +338,71 @@ def voice_filter(voice: VoiceStyle | None) -> str:
 NEUTRAL_KELVIN = 6500  # colortemperature leaves the picture as shot here
 
 
+def filter_path(path: Path) -> str:
+    """A file path as a filter option value: quoted, drive colon escaped (C\\:/...)."""
+    return "'" + path.as_posix().replace("'", "'\\''").replace(":", "\\:") + "'"
+
+
 def grade_filter(grade: GradeStyle | None) -> str:
-    """The colour grade chain ("" when off): tone and colour, warmth, sharpness, vignette."""
+    """The colour grade chain ("" when off): a LUT (mixed by lut_strength) or tone, colour and
+    warmth; then sharpness, vignette and grain. A LUT file that is missing falls back to eq
+    (the render stage warns). Uses labels gr_*: one grade per filter graph."""
     if grade is None or not grade.enabled:
         return ""
+    steps = []
+    lut = Path(grade.lut) if grade.lut else None
+    if lut is not None and lut.is_file():
+        if grade.lut_strength > 0:
+            look = f"lut3d=file={filter_path(lut)}:interp=tetrahedral"
+            steps.append(look if grade.lut_strength >= 1 else (
+                f"split[gr_a][gr_b];[gr_b]{look}[gr_l];"
+                f"[gr_l][gr_a]blend=all_mode=normal:all_opacity={grade.lut_strength:g}"))
+    else:
+        steps += tone_steps(grade)
+    if grade.sharpen > 0:
+        steps.append(f"unsharp=5:5:{grade.sharpen:g}:5:5:0")
+    if grade.vignette > 0:
+        steps.append(f"vignette=angle={grade.vignette:g}")
+    if grade.grain > 0:
+        steps.append(f"noise=c0s={grade.grain:g}:c0f=t")  # luma only, new every frame
+    return ",".join(steps)
+
+
+def tone_steps(grade: GradeStyle) -> list[str]:
+    """The part of the grade a LUT replaces: eq (contrast, brightness, saturation, gamma) and
+    colour temperature."""
     steps = []
     if (grade.contrast, grade.saturation, grade.brightness, grade.gamma) != (1, 1, 0, 1):
         steps.append(f"eq=contrast={grade.contrast:g}:brightness={grade.brightness:g}"
                      f":saturation={grade.saturation:g}:gamma={grade.gamma:g}")
     if grade.temperature != NEUTRAL_KELVIN:
         steps.append(f"colortemperature=temperature={grade.temperature:g}:pl=1")
-    if grade.sharpen > 0:
-        steps.append(f"unsharp=5:5:{grade.sharpen:g}:5:5:0")
-    if grade.vignette > 0:
-        steps.append(f"vignette=angle={grade.vignette:g}")
-    return ",".join(steps)
+    return steps
+
+
+def bake_grade_lut(grade: GradeStyle, target: Path, size: int) -> None:
+    """Write a size^3 .cube that does what tone_steps(grade) does to a bt709 picture: every
+    lattice colour goes through the same bt709 limited-range conversion as a Reel's pixels."""
+    levels = np.linspace(0, 65535, size).round().astype(np.uint16)
+    b, g, r = np.meshgrid(levels, levels, levels, indexing="ij")  # red changes fastest
+    lattice = np.stack([r, g, b], axis=-1).reshape(size, size * size, 3)
+    tone = ",".join(tone_steps(grade)) or "null"
+    cmd = [
+        _require("ffmpeg"), "-hide_banner", "-loglevel", "error",
+        "-f", "rawvideo", "-pix_fmt", "rgb48le", "-s", f"{size * size}x{size}", "-i", "-",
+        "-vf", f"scale=out_color_matrix=bt709:out_range=tv,format=yuv444p,{tone},"
+               "scale=in_color_matrix=bt709:in_range=tv:out_range=pc,format=rgb48le",
+        "-f", "rawvideo", "-",
+    ]
+    proc = subprocess.run(cmd, input=lattice.astype("<u2").tobytes(), capture_output=True,
+                          check=False)
+    want = size ** 3 * 6
+    if proc.returncode != 0 or len(proc.stdout) < want:
+        raise StageError(f"Couldn't bake the LUT: {proc.stderr.decode(errors='replace')[-200:]}")
+    rgb = np.frombuffer(proc.stdout[:want], dtype="<u2").reshape(-1, 3) / 65535
+    lines = [f"TITLE \"{target.stem}\"", f"LUT_3D_SIZE {size}"]
+    lines += [f"{x:.4f} {y:.4f} {z:.4f}" for x, y, z in rgb]
+    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def _audio_chain(cuts: list[Cut], index: list[int | None], fade_s: float,
@@ -486,6 +583,8 @@ class Piece:
     transition: str = "fade"  # ffmpeg xfade name for that overlap: fade, or fadeblack (a dip)
     gain_db: float = 0.0  # level matching: this piece's audio is raised or lowered by this
     speed: float = 1.0  # below 1: slow motion (frames taken at rate / speed, played at rate)
+    tonemap: str = ""  # tonemap_filter for an HDR clip: run at output size, after scaling
+    stabilize: str = ""  # stabilize_filter for a shaky clip: first, on the clip's frames
 
 
 @dataclass(frozen=True)
@@ -524,7 +623,7 @@ def _overlay_chain(overlays: list[Overlay], first_index: int, rate: str, encode:
                  f",fade=t=out:st={length - fade:.3f}:d={fade:.3f}:alpha=1" if fade > 0 else "")
         parts.append(
             f"[{first_index + n}:v]fps={rate},scale={w}:{h}:force_original_aspect_ratio=increase"
-            f":flags={encode.scale_flags},crop={w}:{h},setsar=1,format=yuva420p,"
+            f":flags={encode.scale_flags}:{TO_BT709_LIMITED},crop={w}:{h},setsar=1,format=yuva420p,"
             f"trim=duration={length:.6f}{fades},setpts=PTS-STARTPTS+{o.start:.6f}/TB[o{n}]")
         out = f"[ov{n}]"
         parts.append(f"{last}[o{n}]overlay=eof_action=pass"
@@ -589,13 +688,23 @@ def video_encoder(choice: str) -> str:
     return "libx264"
 
 
+# Every Reel is delivered as SDR bt709 in limited range, tagged so players and Instagram read
+# it right: full-range phone video (yuvj420p, "pc") passed through looked crushed or washed.
+TO_BT709_LIMITED = "out_color_matrix=bt709:out_range=tv"
+# scale sets matrix and range on the frames; primaries and transfer are tagged here (frame
+# tags win over the encoder's -color_* options).
+BT709_PARAMS = "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709"
+BT709_TAGS = ["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709",
+              "-color_trc", "bt709"]
+
+
 def _video_codec_args(encoder: str, encode: EncodeStyle, render: RenderStyle) -> list[str]:
     if encoder == "h264_nvenc":  # constant quality like x264's crf
         return ["-c:v", "h264_nvenc", "-preset", render.nvenc_preset, "-tune", "hq",
                 "-rc", "vbr", "-cq", str(encode.crf), "-b:v", "0", "-profile:v", "high",
-                "-pix_fmt", "yuv420p"]
+                "-pix_fmt", "yuv420p", *BT709_TAGS]
     return ["-c:v", "libx264", "-preset", encode.preset, "-crf", str(encode.crf),
-            "-profile:v", "high"]
+            "-profile:v", "high", "-pix_fmt", "yuv420p", *BT709_TAGS]
 
 
 def render_reel(
@@ -631,7 +740,8 @@ def render_reel(
         take = rate if piece.speed >= 1 else f"{fps / piece.speed:.6f}"
         x, y, w, h = piece.crop
         chains.append(
-            f"[{k}:v]fps={take},select='{select}',setpts=N/(({rate})*TB),"
+            f"[{k}:v]" + (f"{piece.stabilize}," if piece.stabilize else "")
+            + f"fps={take},select='{select}',setpts=N/(({rate})*TB),"
             + (f"sendcmd=f={piece.crop_commands_file}," if piece.crop_commands_file else "")
             + f"{piece.crop_name}=w={w}:h={h}:x={x}:y={y},"
             + (
@@ -639,11 +749,15 @@ def render_reel(
                 f":y='{piece.zoom_anchor_y:.4f}*(ih-ih/zoom)':d=1:s={w}x{h}:fps={rate},"
                 if piece.zoom_expr else ""
             )
-            + f"scale={encode.width}:{encode.height}:flags={encode.scale_flags},setsar=1"
+            + f"scale={encode.width}:{encode.height}:flags={encode.scale_flags}"
+            # HDR: scale keeps the clip's colours and the tone map converts (float maths at
+            # output size, not 4K); SDR: scale converts to bt709 limited range itself
+            + (f",{piece.tonemap}" if piece.tonemap else f":{TO_BT709_LIMITED}")
+            + ",setsar=1,format=yuv420p"
         )
     look = grade_filter(grade)
     finish = (f"{look}," if look else "") + (
-        f"ass=filename={captions_file}:fontsdir={fonts_dir},format=yuv420p[vout]")
+        f"ass=filename={captions_file}:fontsdir={fonts_dir},format=yuv420p,{BT709_PARAMS}[vout]")
     base = chains[0] + "[vj];\n" if len(chains) == 1 else _join_video(chains, pieces, rate)
     cuts = piece_cuts(pieces)
     audio_args, index = _audio_inputs(cuts, len(pieces))
@@ -675,13 +789,176 @@ def render_reel(
     return target
 
 
+@dataclass(frozen=True)
+class Ramp:
+    """Slow motion that eases in: the slowness (output seconds per source second) goes from
+    1 to `slowness` over the first `ramp_s` source seconds and stays there."""
+
+    ramp_s: float
+    slowness: float
+
+
+def ramp_for(duration_s: float, speed: float, ramp_s: float) -> Ramp | None:
+    """The ramp that keeps a slow piece's planned length (duration_s / speed): the slowness
+    after the ramp is a little more than 1 / speed. None when there is nothing to ease."""
+    if speed >= 1 or ramp_s <= 0:
+        return None
+    r = min(ramp_s, duration_s / 2)
+    planned = duration_s / speed
+    # r * (1 + k) / 2 + (D - r) * k = planned
+    k = (planned - r / 2) / (duration_s - r / 2)
+    return Ramp(r, k) if r > 0 and k > 1 else None
+
+
+def ramp_seconds(ramp: Ramp, u: float) -> float:
+    """Output seconds at u source seconds into the piece (the formula the plate's setpts
+    uses)."""
+    if u < ramp.ramp_s:
+        return u + (ramp.slowness - 1) * u * u / (2 * ramp.ramp_s)
+    return ramp.ramp_s * (1 + ramp.slowness) / 2 + (u - ramp.ramp_s) * ramp.slowness
+
+
+def _ramp_pts(ramp: Ramp, take: float) -> str:
+    u = f"(N/{take:.6f})"
+    r, k = ramp.ramp_s, ramp.slowness
+    return (f"if(lt({u}\\,{r:.6f})\\,{u}+{(k - 1) / (2 * r):.8f}*{u}*{u}"
+            f"\\,{r * (1 + k) / 2:.8f}+({u}-{r:.6f})*{k:.8f})/TB")
+
+
+def render_plate(
+    *,
+    piece: Piece,
+    area: tuple[int, int, int, int],
+    size: tuple[int, int],
+    target: Path,
+    fps: float,
+    grade: GradeStyle | None,
+    crf: int,
+    render: RenderStyle,
+    ramp: Ramp | None = None,
+    encoder: str = "libx264",
+) -> Path:
+    """One piece as a graded plate for the compositor: its frames in order (stabilised,
+    slowed), cropped to `area` (x, y, w, h: the part the camera visits), scaled to `size`,
+    tone mapped or made bt709 limited, graded (no vignette: the compositor draws it; no
+    grain: finish_reel adds it at output size, where the encoder can't smooth it away).
+    No audio."""
+    rate = frame_rate(fps)
+    last = max(e for _, e in piece.segments)
+    half = 0.5 * piece.speed / fps
+    select = "+".join(f"between(t,{a - half:.6f},{b - half:.6f})" for a, b in piece.segments)
+    if ramp is not None:
+        take = fps * ramp.slowness
+        timing = f"fps={take:.6f},select='{select}',setpts='{_ramp_pts(ramp, take)}',fps={rate}"
+    else:
+        take_rate = rate if piece.speed >= 1 else f"{fps / piece.speed:.6f}"
+        timing = f"fps={take_rate},select='{select}',setpts=N/(({rate})*TB)"
+    x, y, w, h = area
+    look = grade_filter(grade.model_copy(update={"vignette": 0.0, "grain": 0.0})
+                        if grade else None)
+    chain = (
+        "[0:v]" + (f"{piece.stabilize}," if piece.stabilize else "") + timing
+        + f",crop={w}:{h}:{x}:{y},scale={size[0]}:{size[1]}:flags=lanczos"
+        + (f",{piece.tonemap}" if piece.tonemap else f":{TO_BT709_LIMITED}")
+        + ",setsar=1" + (f",{look}" if look else "") + f",format=yuv420p,{BT709_PARAMS}[vout]"
+    )
+    script = target.with_suffix(".filter")
+    script.write_text(chain, encoding="utf-8")
+    encode = EncodeStyle(width=size[0], height=size[1], crf=crf, preset="fast",
+                         scale_flags="lanczos")
+    codec = _video_codec_args(encoder, encode, render)
+    partial = target.with_name(target.stem + ".partial" + target.suffix)
+    _run_ffmpeg(
+        [_require("ffmpeg"), "-hide_banner", "-nostats", "-y", "-t", f"{last + 1.0:.3f}",
+         "-i", str(piece.path.resolve()), *_graph_args(script.resolve()), "-map", "[vout]",
+         *codec, "-g", str(max(1, round(fps))), "-r", rate, "-an", str(partial.resolve())],
+        "Making a plate for the compositor",
+        cwd=target.parent,
+    )
+    os.replace(partial, target)
+    return target
+
+
+def render_broll_plate(overlay: Overlay, target: Path, size: tuple[int, int], fps: float,
+                       grade: GradeStyle | None, crf: int) -> Path:
+    """A b-roll file filled to `size` and graded like the Reel: an .mp4 for a video, a .jpg
+    for a photo (`target`'s suffix is set here). Returns the file made."""
+    w, h = size
+    look = grade_filter(grade.model_copy(update={"vignette": 0.0, "grain": 0.0})
+                        if grade else None)
+    fill = (f"scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos"
+            f":{TO_BT709_LIMITED},crop={w}:{h},setsar=1" + (f",{look}" if look else ""))
+    if overlay.photo:
+        out = target.with_suffix(".jpg")
+        _run_ffmpeg([_require("ffmpeg"), "-hide_banner", "-nostats", "-y",
+                     "-i", str(overlay.path.resolve()), "-vf", fill, "-frames:v", "1",
+                     "-q:v", "2", str(out.resolve())], "Making a b-roll photo plate")
+        return out
+    out = target.with_suffix(".mp4")
+    length = overlay.end - overlay.start + 0.5
+    _run_ffmpeg([_require("ffmpeg"), "-hide_banner", "-nostats", "-y",
+                 "-ss", f"{overlay.clip_start:.3f}", "-t", f"{length:.3f}",
+                 "-i", str(overlay.path.resolve()),
+                 "-vf", f"fps={frame_rate(fps)},{fill},format=yuv420p,{BT709_PARAMS}",
+                 "-c:v", "libx264", "-preset", "fast", "-crf", str(crf), "-pix_fmt", "yuv420p",
+                 *BT709_TAGS, "-an", str(out.resolve())], "Making a b-roll plate")
+    return out
+
+
+def finish_reel(
+    *,
+    video: Path,
+    cuts: list[Cut],
+    target: Path,
+    workdir: Path,
+    encode: EncodeStyle,
+    fps: float,
+    render: RenderStyle,
+    two_pass_loudness: bool,
+    voice: VoiceStyle | None = None,
+    encoder: str = "libx264",
+    grain: float = 0.0,
+) -> Path:
+    """The compositor's video encoded as the Reel (the project's encoder and quality, bt709
+    limited, tagged, with the grade's grain) with the clips' audio, levelled like
+    render_reel's."""
+    rate = frame_rate(fps)
+    audio_args, index = _audio_inputs(cuts, 1)
+    norm = _loudnorm(cuts, workdir, render, render.true_peak_db, two_pass_loudness, voice)
+    graph = ";\n".join([
+        f"[0:v]fps={rate},scale={encode.width}:{encode.height}:flags={encode.scale_flags}"
+        f":{TO_BT709_LIMITED},setsar=1"
+        + (f",noise=c0s={grain:g}:c0f=t" if grain > 0 else "")
+        + f",format=yuv420p,{BT709_PARAMS}[vout]",
+        _audio_chain(cuts, index, render.fade_ms / 1000, voice),
+        f"[ac]{norm},aresample=48000[aout]",
+    ])
+    script = workdir / "finish.filter"
+    script.write_text(graph, encoding="utf-8")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    partial = target.with_name(target.stem + ".partial" + target.suffix)
+    _run_ffmpeg(
+        [_require("ffmpeg"), "-hide_banner", "-nostats", "-y", "-i", str(video.resolve()),
+         *audio_args, *_graph_args(script.resolve()), "-map", "[vout]", "-map", "[aout]",
+         *_video_codec_args(encoder, encode, render), "-r", rate,
+         "-c:a", "aac", "-b:a", render.audio_bitrate, "-ar", "48000",
+         "-movflags", "+faststart", "-shortest", str(partial.resolve())],
+        "Encoding the compositor's Reel",
+        cwd=workdir,
+    )
+    os.replace(partial, target)
+    return target
+
+
 def sample_frames(
-    source: Path, fps: float, width: int, height: int
+    source: Path, fps: float, width: int, height: int, color: ColorStyle | None = None
 ) -> Iterator[tuple[float, NDArray[np.uint8]]]:
-    """Yield (source seconds, BGR frame of width x height) at `fps`, rotation applied."""
+    """Yield (source seconds, BGR frame of width x height) at `fps`, rotation applied; with
+    `color`, HDR clips tone mapped as in the Reel."""
+    tone = source_tonemap(source, color)
     cmd = [
         _require("ffmpeg"), "-hide_banner", "-loglevel", "error", "-i", str(source),
-        "-vf", f"fps={fps},scale={width}:{height}", "-an",
+        "-vf", f"fps={fps},scale={width}:{height}" + (f",{tone}" if tone else ""), "-an",
         "-f", "rawvideo", "-pix_fmt", "bgr24", "-",
     ]
     size = width * height * 3
@@ -726,12 +1003,14 @@ def momentary_loudness(path: Path) -> list[tuple[float, float]]:
 
 
 def grab_frame(path: Path, t: float, width: int, height: int, *, crop: CropBox | None = None,
-               grade: GradeStyle | None = None) -> NDArray[np.uint8]:
+               grade: GradeStyle | None = None, color: ColorStyle | None = None
+               ) -> NDArray[np.uint8]:
     """One RGB frame of the video at `t` seconds, scaled to width x height; with `crop`
-    (pixels of the upright frame) and `grade`, as render would show it without captions."""
+    (pixels of the upright frame), `color` (HDR tone mapped) and `grade`, as render would
+    show it without captions."""
     steps = [f"crop={crop.width}:{crop.height}:{crop.x}:{crop.y}"] if crop else []
     steps.append(f"scale={width}:{height}")
-    steps += [step for step in [grade_filter(grade)] if step]
+    steps += [step for step in [source_tonemap(path, color), grade_filter(grade)] if step]
     cmd = [
         _require("ffmpeg"), "-hide_banner", "-loglevel", "error", "-ss", f"{max(0.0, t):.3f}",
         "-i", str(path), "-frames:v", "1", "-vf", ",".join(steps),
@@ -748,6 +1027,25 @@ def grab_frame(path: Path, t: float, width: int, height: int, *, crop: CropBox |
     return np.frombuffer(result.stdout[:size], dtype=np.uint8).reshape(height, width, 3)
 
 
+def stab_detect(path: Path, target: Path, settings: StabilizeStyle) -> None:
+    """vid.stab's first pass over the whole upright clip: the camera's motion per frame, saved
+    to `target` (.trf). Whole clip, because render's transform counts frames from its start."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = target.with_name(target.name + ".part")
+    cmd = [_require("ffmpeg"), "-hide_banner", "-nostats", "-i", str(path), "-an", "-vf",
+           f"vidstabdetect=shakiness={settings.shakiness}:accuracy={settings.accuracy}"
+           f":result={filter_path(part)}", "-f", "null", "-"]
+    _run_ffmpeg(cmd, f"Measuring the camera motion of {path.name}")
+    part.replace(target)
+
+
+def stabilize_filter(trf: Path, settings: StabilizeStyle) -> str:
+    """vid.stab's second pass: steadies frames counted from the clip's start (put it before
+    anything that drops or renumbers frames)."""
+    return (f"vidstabtransform=input={filter_path(trf)}:smoothing={settings.smoothing}"
+            f":optzoom={settings.optzoom}:interpol={settings.interpol}")
+
+
 def gray_frames(path: Path, start: float, duration: float, fps: float, size: int
                 ) -> NDArray[np.uint8]:
     """Grey frames of part of the video, `fps` per second, squeezed to size x size: for
@@ -762,11 +1060,14 @@ def gray_frames(path: Path, start: float, duration: float, fps: float, size: int
     return np.frombuffer(data[:count * size * size], dtype=np.uint8).reshape(count, size, size)
 
 
-def proxy_still(path: Path, t: float, height: int) -> bytes:
-    """A JPEG of the video at `t` seconds, `height` pixels high, for a vision model."""
+def proxy_still(path: Path, t: float, height: int, color: ColorStyle | None = None) -> bytes:
+    """A JPEG of the video at `t` seconds, `height` pixels high, for a vision model; with
+    `color`, an HDR clip is tone mapped so the model sees what the Reel shows."""
+    tone = source_tonemap(path, color)
     cmd = [
         _require("ffmpeg"), "-hide_banner", "-loglevel", "error", "-ss", f"{max(0.0, t):.3f}",
-        "-i", str(path), "-frames:v", "1", "-vf", f"scale=-2:{height}", "-q:v", "4",
+        "-i", str(path), "-frames:v", "1",
+        "-vf", f"scale=-2:{height}" + (f",{tone}" if tone else ""), "-q:v", "4",
         "-f", "image2", "-c:v", "mjpeg", "-",
     ]
     return _media_bytes(cmd, f"a still of {path.name}")

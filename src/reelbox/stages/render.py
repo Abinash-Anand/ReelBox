@@ -6,19 +6,26 @@ The only stage that maps source time to output time.
 from __future__ import annotations
 
 import shutil
-from collections.abc import Callable
+import struct
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
 
 from PIL import ImageFont
 
-from reelbox import media
+from reelbox import compositor, media
 from reelbox.contracts import (
     Accent,
+    BrollProps,
+    CameraMove,
     CaptionChunk,
+    CaptionProps,
     CaptionStyle,
+    CaptionWordProps,
+    CompositorProps,
     CropBox,
+    Cue,
     EditPlan,
     EncodeStyle,
     Framing,
@@ -27,13 +34,16 @@ from reelbox.contracts import (
     MediaInfo,
     Output,
     OutputFormat,
+    OverlayProps,
     PeakRetry,
+    PlateProps,
     RenderStyle,
     SafeZone,
     Segment,
     SourceClip,
     StageError,
     Style,
+    TitleProps,
 )
 from reelbox.geometry import crop_at
 from reelbox.timeline import (
@@ -297,6 +307,77 @@ def caption_word_times(
     return out
 
 
+@dataclass(frozen=True)
+class CueEvent:
+    """A keyword pop or stat card in output seconds."""
+
+    kind: str
+    start: float
+    end: float
+    text: str
+
+
+def cue_events_of(cues: list[Cue], segments: list[Segment], shift: list[float] | None,
+                  title_end: float = 0.0) -> list[CueEvent]:
+    """The plan's pops and cards in output time, none while the title card shows."""
+    out = []
+    for cue in cues:
+        if cue.kind not in ("keyword_pop", "stat_card") or not cue.text:
+            continue
+        a = to_output(segments, cue.start, overlaps=shift)
+        b = to_output(segments, cue.end, not_before=a, overlaps=shift)
+        if b > a and a >= title_end:
+            out.append(CueEvent(cue.kind, a, b, cue.text))
+    return out
+
+
+def cue_events(overlays: list[CueEvent], style: Style) -> list[str]:
+    """ASS events for keyword pops (big word, scale-in) and stat cards (text on a rounded
+    dark box near the top), all inside the safe zone."""
+    cues, cap = style.cues, style.captions
+    zone = safe_box(style.safe_zone)
+    x = round((zone.left + zone.right) / 2)
+    width = zone.right - zone.left
+    accent = _ass_color(style.graphics.accent_color)
+    events = []
+    for ev in overlays:
+        span = f"{_ass_time(ev.start)},{_ass_time(ev.end)}"
+        text = _ass_text(ev.text)
+        if ev.kind == "keyword_pop":
+            y = round(zone.top + (zone.bottom - zone.top) * cues.pop_y)
+            # Shrink a long word so it fits the safe zone (about 0.6 em per character).
+            size = min(cues.pop_font_size, int(width / max(1, 0.6 * len(text))))
+            fade = min(120, round((ev.end - ev.start) * 250))
+            events.append(
+                f"Dialogue: 3,{span},Caption,,0,0,0,,"
+                f"{{\\an5\\pos({x},{y})\\fs{size}\\1c{accent}&\\bord{cap.outline_px}"
+                f"\\fscx60\\fscy60\\t(0,140,\\fscx112\\fscy112)\\t(140,240,\\fscx100\\fscy100)"
+                f"\\fad({fade},{fade})}}{text}"
+            )
+        else:
+            top = round(zone.top + (zone.bottom - zone.top) * cues.card_y)
+            size = min(cues.card_font_size, int(width * 0.9 / max(1, 0.6 * len(text))))
+            w = min(width, round(0.6 * size * len(text) + size))
+            h = round(size * 1.5)
+            alpha = f"&H{round((1 - cues.card_box_opacity) * 255):02X}&"
+            left = round(x - w / 2)
+            r = round(h / 4)
+            box = (f"m {r} 0 l {w - r} 0 b {w} 0 {w} 0 {w} {r} l {w} {h - r} "
+                   f"b {w} {h} {w} {h} {w - r} {h} l {r} {h} b 0 {h} 0 {h} 0 {h - r} "
+                   f"l 0 {r} b 0 0 0 0 {r} 0")
+            events.append(
+                f"Dialogue: 3,{span},Caption,,0,0,0,,"
+                f"{{\\an7\\pos({left},{top})\\bord0\\shad0\\1c{_ass_color(cues.card_box_color)}&"
+                f"\\1a{alpha}\\fad(150,150)\\p1}}{box}{{\\p0}}"
+            )
+            events.append(
+                f"Dialogue: 4,{span},Caption,,0,0,0,,"
+                f"{{\\an5\\pos({x},{top + h // 2})\\fs{size}\\bord0\\shad0"
+                f"\\fad(150,150)}}{text}"
+            )
+    return events
+
+
 def write_ass(
     layouts: list[CaptionLayout],
     style: Style,
@@ -306,9 +387,11 @@ def write_ass(
     emphasis: set[int] | frozenset[int] = frozenset(),
     accents: list[Accent] | None = None,
     word_times: dict[int, list[float]] | None = None,
+    overlays: list[CueEvent] | None = None,
 ) -> Path:
     """The captions (one event per spoken word when `word_times`, output seconds per caption
-    word, is given and highlighting is on), callouts and the title card as an ASS file."""
+    word, is given and highlighting is on), callouts, keyword pops and stat cards
+    (`overlays`) and the title card as an ASS file."""
     cap, gfx = style.captions, style.graphics
     zone = safe_box(style.safe_zone)
     margin_v = round(CANVAS_H - zone.bottom + cap.outline_px + cap.shadow_px)
@@ -370,6 +453,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 f"{{\\an7\\pos({bar.left:.0f},{bar.top:.0f})\\bord0\\shad0"
                 f"\\1c{accent_color}&\\p1}}m 0 0 l {w} 0 {w} {h} 0 {h}{{\\p0}}"
             )
+    events += cue_events(overlays or [], style)
     if title is not None:
         center_x = round((title.box.left + title.box.right) / 2)
         text = r"\N".join(title.lines)
@@ -616,6 +700,232 @@ def _clips(
     return clips, framings
 
 
+def steady_filter(framing: Framing, job_dir: Path, style: Style) -> str:
+    """vid.stab's transform for a clip the frame stage chose to steady ("" otherwise)."""
+    if not framing.stabilize:
+        return ""
+    trf = job_dir / framing.stabilize
+    if not trf.is_file():
+        raise StageError(f"The camera-motion file {framing.stabilize} is missing.",
+                         "Run: reelbox rerun <job> --from frame")
+    return media.stabilize_filter(trf, style.stabilize)
+
+
+def chosen_compositor(style: Style) -> str:
+    """render.compositor (the fast tests pin it to ffmpeg: tests/conftest.py)."""
+    return style.render.compositor
+
+
+COMPOSE_DIR = "compositor"  # in the job folder: plates, b-roll plates, font, props.json
+PROPS_FILE = "props.json"
+COMPOSED_FILE = "video.mp4"
+
+
+def _even(n: float) -> int:
+    return max(2, int(round(n)) // 2 * 2)
+
+
+@dataclass
+class PlateLayout:
+    """Where a piece's plate comes from and how the camera moves over it."""
+
+    area: tuple[int, int, int, int]  # x, y, w, h in upright source pixels
+    size: tuple[int, int]  # plate pixels
+    track: list[tuple[float, float]]  # zoom-1 box top-left per output frame, plate pixels
+    box: tuple[float, float]  # zoom-1 box size, plate pixels
+    moves: list[CameraMove]
+
+
+def camera_moves(framing: Framing, segments: list[Segment], fps: float) -> list[CameraMove]:
+    """The piece's punch-ins and drifts in frames of the piece (as zoom_expression reads
+    them)."""
+    moves = []
+    for z in framing.zooms:
+        a = to_output(segments, z.start)
+        b = to_output(segments, z.end, not_before=a)
+        if b - a > 0:
+            moves.append(CameraMove(kind="punch", start=round(a * fps), end=round(b * fps),
+                                    scale_to=z.scale, ramp=round(z.ramp_s * fps)))
+    for d in framing.drifts:
+        a = to_output(segments, d.start)
+        b = to_output(segments, d.end, not_before=a)
+        if b - a > 0 and any(sg.start - 1e-6 <= d.start < sg.end for sg in segments):
+            moves.append(CameraMove(kind="drift", start=round(a * fps), end=round(b * fps),
+                                    scale_from=d.scale_from, scale_to=d.scale_to))
+    return [m for m in moves if m.end > m.start]
+
+
+def plate_layout(framing: Framing, segments: list[Segment], fps: float,
+                 out_size: tuple[int, int]) -> PlateLayout:
+    """The part of the clip the camera visits in this piece, scaled so the zoom-1 box is
+    exactly the output size (times the largest drift, which zooms for a whole scene), and
+    the box's path over it in whole pixels. Un-zoomed frames then map plate pixels 1:1 to
+    the output: any other scale makes the browser filter (soften) every pixel. Short
+    punch-ins upscale a little instead."""
+    frames = max(1, round(output_duration(segments) * fps))
+    boxes = [crop_at(framing, to_source(segments, k / fps), with_zooms=False)
+             for k in range(frames)]
+    x0, y0 = min(b.x for b in boxes), min(b.y for b in boxes)
+    x1 = max(b.x + b.width for b in boxes)
+    y1 = max(b.y + b.height for b in boxes)
+    bh = boxes[0].height
+    moves = camera_moves(framing, segments, fps)
+    drift = max([max(m.scale_from, m.scale_to) for m in moves if m.kind == "drift"],
+                default=1.0)
+    out_w, out_h = out_size
+    f = out_h * drift / bh
+    box_w, box_h = out_w * drift, out_h * drift
+    pw = max(_even((x1 - x0) * f), _even(box_w + 1))
+    ph = max(_even((y1 - y0) * f), _even(box_h + 1))
+    track = [(float(min(round((b.x - x0) * f), pw - box_w)),
+              float(min(round((b.y - y0) * f), ph - box_h))) for b in boxes]
+    if all(t == track[0] for t in track):
+        track = track[:1]
+    return PlateLayout((x0, y0, x1 - x0, y1 - y0), (pw, ph), track, (box_w, box_h), moves)
+
+
+def libass_scale(font: Path) -> float:
+    """CSS font size per ASS font size for this font. libass (like VSFilter) makes the
+    font's winAscent + winDescent equal \\fs, a browser makes the em equal font-size, so
+    the compositor scales sizes by unitsPerEm / (winAscent + winDescent) to draw text the
+    size the style was tuned at. 1.0 when the tables can't be read."""
+    try:
+        data = font.read_bytes()
+        count = struct.unpack(">H", data[4:6])[0]
+        tables = {data[12 + 16 * i:16 + 16 * i]:
+                  struct.unpack(">I", data[20 + 16 * i:24 + 16 * i])[0] for i in range(count)}
+        upem = struct.unpack(">H", data[tables[b"head"] + 18:tables[b"head"] + 20])[0]
+        os2 = tables[b"OS/2"]
+        win_ascent, win_descent = struct.unpack(">HH", data[os2 + 74:os2 + 78])
+        return upem / (win_ascent + win_descent) if win_ascent + win_descent > 0 else 1.0
+    except (OSError, KeyError, struct.error):
+        return 1.0
+
+
+def caption_props(layouts: list[CaptionLayout], word_times: dict[int, list[float]],
+                  accents: list[Accent], fps: float, size_scale: float = 1.0
+                  ) -> list[CaptionProps]:
+    by_chunk = {a.chunk: a for a in accents}
+    out = []
+    for lay in layouts:
+        start, end = round(lay.start * fps), round(lay.end * fps)
+        if end <= start:
+            continue
+        times = word_times.get(lay.chunk, [])
+        accent = by_chunk.get(lay.chunk)
+        lines, n = [], 0
+        for li, line in enumerate(lay.lines):
+            words = []
+            for wi, word in enumerate(line.split(" ")):
+                at = times[n] if 0 < n < len(times) else lay.start
+                words.append(CaptionWordProps(
+                    text=word, start=min(max(round(at * fps), start), end),
+                    accent=accent is not None and accent.line == li and accent.word == wi))
+                n += 1
+            lines.append(words)
+        out.append(CaptionProps(start=start, end=end, lines=lines,
+                                font_size=max(1, round(lay.font_size * size_scale)),
+                                pop=lay.pop))
+    return out
+
+
+def compositor_props(
+    *, plates: list[PlateProps], layouts: list[CaptionLayout],
+    word_times: dict[int, list[float]], accents: list[Accent], overlays: list[CueEvent],
+    broll: list[BrollProps], title: TitleLayout | None, style: Style, fps: float,
+    font_src: str, size_scale: float = 1.0,
+) -> CompositorProps:
+    """Everything the Remotion composition draws, in frames and canvas pixels. Font sizes
+    are the style's (ASS) sizes times `size_scale` (libass_scale)."""
+    cap, gfx, cues = style.captions, style.graphics, style.cues
+    k = size_scale
+    zone = safe_box(style.safe_zone)
+    title_props = None
+    if title is not None:
+        title_props = TitleProps(
+            lines=title.lines, font_size=max(1, round(title.font_size * k)), top=title.box.top,
+            end=max(1, round(title.end * fps)), fade_in=round(gfx.title_in_ms / 1000 * fps),
+            fade_out=round(gfx.title_out_ms / 1000 * fps),
+            outline_px=cap.outline_px if gfx.title_outline_px is None else gfx.title_outline_px,
+            blur=gfx.title_blur)
+    frames = max(p.start + p.frames for p in plates)
+    return CompositorProps(
+        fps=fps, frames=frames, width=CANVAS_W, height=CANVAS_H, font_src=font_src,
+        font_family=cap.font_name, safe_left=zone.left, safe_top=zone.top,
+        safe_right=zone.right, safe_bottom=zone.bottom, caption_color=cap.color,
+        highlight_color=cap.highlight_color, highlight=cap.highlight,
+        accent_color=gfx.accent_color, outline_color=cap.outline_color,
+        outline_px=cap.outline_px, shadow_px=cap.shadow_px, line_spacing=cap.line_spacing,
+        captions_reserve=cap.max_lines * cap.font_size * k * cap.line_spacing + 40,
+        look=style.compositor, pop_font_size=max(1, round(cues.pop_font_size * k)),
+        pop_y=zone.top + (zone.bottom - zone.top) * cues.pop_y,
+        card_font_size=max(1, round(cues.card_font_size * k)), card_box_color=cues.card_box_color,
+        card_box_opacity=cues.card_box_opacity,
+        vignette=style.grade.vignette if style.grade.enabled else 0.0,
+        plates=plates, captions=caption_props(layouts, word_times, accents, fps, k),
+        overlays=[OverlayProps(kind=o.kind, start=round(o.start * fps),  # type: ignore[arg-type]
+                               end=max(round(o.end * fps), round(o.start * fps) + 1),
+                               text=o.text) for o in overlays],
+        broll=broll, title=title_props,
+    )
+
+
+def _compose(
+    *, job_dir: Path, pieces: list[media.Piece], piece_parts: list[tuple[int, list[Segment]]],
+    framings: list[Framing], plan: EditPlan, segments: list[Segment], shift: list[float],
+    kinds: Mapping[int, str], starts: list[int], layouts: list[CaptionLayout],
+    word_times: dict[int, list[float]], accents: list[Accent], overlays: list[CueEvent],
+    title: TitleLayout | None, style: Style, fps: float, encode: EncodeStyle, encoder: str,
+) -> Path:
+    """Plates (ffmpeg) -> props.json -> the Remotion render. Returns its video (no audio)."""
+    work = job_dir / COMPOSE_DIR
+    work.mkdir(parents=True, exist_ok=True)
+    for old in work.glob("*.partial.*"):
+        old.unlink()
+    look = style.compositor
+    plates: list[PlateProps] = []
+    start = 0
+    ramp_s = style.cues.ramp_s if style.cues.enabled else 0.0
+    for n, ((_, part), piece) in enumerate(zip(piece_parts, pieces, strict=True)):
+        lay = plate_layout(framings[piece_parts[n][0]], part, fps,
+                           (encode.width, encode.height))
+        ramp = media.ramp_for(sum(e - a for a, e in piece.segments), piece.speed, ramp_s)
+        name = f"plate_{n}.mp4"
+        media.render_plate(piece=piece, area=lay.area, size=lay.size, target=work / name,
+                           fps=fps, grade=style.grade, crf=look.plate_crf,
+                           render=style.render, ramp=ramp, encoder=encoder)
+        frames = max(1, round(output_duration(part) * fps))
+        overlap = round(shift[starts[n]] * fps) if n else 0
+        start = 0 if n == 0 else start - overlap
+        kind = kinds.get(starts[n], "crossfade") if overlap > 0 else "none"
+        framing = framings[piece_parts[n][0]]
+        plates.append(PlateProps(
+            src=name, start=start, frames=frames, width=lay.size[0], height=lay.size[1],
+            box_width=lay.box[0], box_height=lay.box[1], track=lay.track,
+            anchor_y=framing.face_target_y if framing.path else 0.5, moves=lay.moves,
+            transition=kind, overlap=overlap))  # type: ignore[arg-type]
+        start += frames
+    broll = []
+    for n, o in enumerate(broll_overlays(plan, segments, shift, style)):
+        made = media.render_broll_plate(o, work / f"broll_{n}", (encode.width, encode.height),
+                                        fps, style.grade, look.plate_crf)
+        broll.append(BrollProps(src=made.name, start=round(o.start * fps),
+                                end=round(o.end * fps), photo=o.photo,
+                                fade=round(o.fade_s * fps)))
+    font = font_path(style)
+    shutil.copy2(font, work / font.name)
+    props = compositor_props(plates=plates, layouts=layouts, word_times=word_times,
+                             accents=accents, overlays=overlays, broll=broll, title=title,
+                             style=style, fps=fps, font_src=font.name,
+                             size_scale=libass_scale(font))
+    props_file = work / PROPS_FILE
+    props_file.write_text(props.model_dump_json(indent=1), encoding="utf-8")
+    return compositor.render_video(
+        props=props_file, public_dir=work, target=work / COMPOSED_FILE,
+        scale=encode.width / CANVAS_W, crf=look.video_crf, concurrency=look.concurrency,
+        timeout_s=look.timeout_s)
+
+
 def render(
     job_dir: Path,
     source: Path | list[SourceClip],
@@ -643,10 +953,17 @@ def render(
     layouts, warnings = layout_captions(
         plan.captions, segments, style, shift, {a.chunk for a in accents}
     )
+    lut = style.grade.lut
+    if style.grade.enabled and lut and not Path(lut).is_file():
+        warnings.append(f"The colour LUT {Path(lut).name} was not found, so the grade's "
+                        "contrast, saturation and warmth were used instead.")
     title_card = layout_title(title, style) if title else None
+    overlays = cue_events_of(plan.cues or [], segments, shift,
+                             title_card.end if title_card else 0.0)
     write_ass(layouts, style, job_dir / CAPTIONS_FILE, title=title_card,
               emphasis=set(plan.emphasis), accents=accents,
-              word_times=caption_word_times(plan.captions, layouts, segments, shift))
+              word_times=caption_word_times(plan.captions, layouts, segments, shift),
+              overlays=overlays)
     fonts = job_dir / FONTS_DIR
     fonts.mkdir(parents=True, exist_ok=True)
     shutil.copy2(font_path(style), fonts / font_path(style).name)
@@ -681,6 +998,8 @@ def render(
             overlap=shift[starts[n]],
             transition=XFADE[kinds.get(starts[n], "crossfade")],
             speed=speeds.pop(),
+            tonemap=media.tonemap_filter(clip.media.hdr, style.color),
+            stabilize=steady_filter(clip_framing, job_dir, style),
         ))
         speech_pieces.append(any(s.kind == "speech" for s in piece_segments))
     if preview:
@@ -702,6 +1021,12 @@ def render(
     audio = audio_style(plan, style.render)
     voice = style.voice if plan.captions else None  # scenery keeps its natural sound
     def encode_with(encoder: str) -> None:
+        if composed is not None:
+            media.finish_reel(video=composed, cuts=media.piece_cuts(pieces), target=target,
+                              workdir=job_dir, encode=encode, fps=fps, render=audio,
+                              two_pass_loudness=not preview, voice=voice, encoder=encoder,
+                              grain=style.grade.grain if style.grade.enabled else 0.0)
+            return
         media.render_reel(
             pieces=pieces,
             target=target,
@@ -719,6 +1044,19 @@ def render(
         )
 
     encoder = media.video_encoder(style.render.encoder)
+    composed: Path | None = None
+    if chosen_compositor(style) == "remotion":
+        try:
+            composed = _compose(
+                job_dir=job_dir, pieces=pieces, piece_parts=pieces_of(segments, bounds),
+                framings=framings, plan=plan, segments=segments, shift=shift, kinds=kinds,
+                starts=starts, layouts=layouts,
+                word_times=caption_word_times(plan.captions, layouts, segments, shift),
+                accents=accents, overlays=overlays, title=title_card, style=style, fps=fps,
+                encode=encode, encoder=encoder)
+        except (compositor.CompositorError, StageError) as err:
+            warnings.append(f"The Remotion compositor couldn't draw the Reel ({str(err)[:200]}),"
+                            " so ffmpeg drew it.")
     try:
         encode_with(encoder)
     except StageError as err:

@@ -106,3 +106,10 @@ def check_input(job: Job) -> MediaInfo:
     first = job.sources[0].media
     assert first is not None
     return first
+
+
+def hdr_warnings(job: Job) -> list[str]:
+    """One plain note per HDR clip (SPEC 30): it is tone mapped to SDR for the Reel."""
+    names = {"pq": "HDR10/PQ", "hlg": "HLG"}
+    return [f"{clip.name} is HDR ({names[clip.media.hdr]}); it is tone mapped to SDR."
+            for clip in job.sources if clip.media and clip.media.hdr != "none"]

@@ -3,28 +3,24 @@
 Max 40 lines. Update before each milestone commit and commit it with the code.
 
 ## Current focus
-- All phases in `docs/TASKLIST.md` (0–15) are built. GWDG first (user's rule, 2026-12-15): video, frames and audio may go to GWDG; the laptop only where GWDG can't. Music and sound effects parked: the user adds the song in Instagram.
-- Waiting on the user: their verdict on the Stuttgart Reel v2 vs their CapCut edit (`reelbox verdict dfa9c60e463e-v1 reelbox|mine|tie --note ..`), then turn their notes into eval checks.
+- The 3-phase upgrade (2026-12-30 brief) is built on branch `phase1-visual-quality` (from `claude/optimistic-bell-wuzs0p`), not pushed: Phase 1 visual quality (SPEC 29–33), Phase 2 Visual Edit Director (SPEC 34–37, `docs/features/edit-director.md`), Phase 3 Remotion compositor (SPEC 38–39, `docs/features/compositor.md`). The user reviews `out/phase3/Christmas-Market-Reel-{remotion,ffmpeg}.mp4`.
+- Christmas market Reel (job `0554b69be3d0-v1`): delivered pass 8 stays in `out/final/`. The job's output now points to the scratch Phase 3 render; its patch is stored in `job.style_patch` (the xmas look + `render.compositor: remotion`). `config/style-xmas-pass3.yaml` is a one-off copy: never commit it (same look as patch: `pacing.scenes clip_edges, scene_max_s 14; graphics.title_font_size 84, title_max_chars 18, title_blur 4`).
 
-## Completed and verified (details: git log, SPEC 1–28, MEMO tuning log)
-- M1–M6 + Phases 0–6: pipeline, eval harness (`reelbox eval`, `--set`), output format, multi-clip, moods (serene/crisp/calm/playful), tuning (Whisper medium + VAD, tighten_words, min_face_share).
-- 7 `--length`/`--brief`; 8 GWDG backend (story deepseek-v4.1-flash, vision gemma-4-31b-it, Whisper large-v3; cached in `jobs/<id>/llm/`); 9 voice cleanup; 10 CapCut-style captions.
-- 11 grade per mood, transitions (crossfade/dip/zoom/whip/blur), level matching. 12 shots (shake + GWDG look weights + clip notes), eval face_in_frame_share.
-- 13 slow motion for 60 fps scenery (`motion.scene_speed`), `--broll <folder>` (GWDG matches clips/photos to the word they illustrate).
-- 14 NVENC + CUDA Whisper with CPU fallback (not measured on the laptop yet: no GPU here).
-- 15 stage `post`: `<reel>_cover.jpg` (GWDG picks; shot frames rebuilt from the clip with crop + grade, no captions) and `<reel>_post.txt` (creator's voice, ≤ 8 hashtags); `reelbox verdict`.
-- Checks: 252 fast + 3 slow tests; ruff + mypy clean. Tune / held-out 14/14 / 14/14 (label p15).
+## Completed and verified (details: git log, SPEC 1–39, MEMO)
+- Phases 0–15 of `docs/TASKLIST.md`; Phase 1: bt709 limited out, HDR tone map, LUT + grain, vid.stab, two-person framing.
+- Phase 2: `--override key=value` / `--job-config patch.yaml` (kept by the job); `pacing.scene_windows` highlight windows; story arc (`plan_blocks` -> GWDG `llm/arc.json` -> `arrange`, `Segment.beat`, `pacing.arc llm|source`); `EditPlan.cues` (`src/reelbox/cues.py`: zoom_punch drives the crop, keyword_pop, stat_card, broll_cut, speed_ramp; GWDG picks words in `llm/cues.json`); ASS draws pops/cards in the safe zone.
+- Phase 3: `render.compositor: remotion` (default). ffmpeg plates per piece -> `compositor/props.json` (`CompositorProps`, `props.schema.json`) -> Remotion 4 (`compositor/`, React 19 + TS, Framer Motion bezier) -> `media.finish_reel` (final encode, grain, two-pass loudnorm). Fallback to ffmpeg with a warning. Text sizes match libass (`libass_scale`); plates map 1:1 to the output.
+- Real checks: market Reel eval `phase2` and `phase3b` = pass8 on every metric and hard check; Remotion detail matches the ffmpeg path; all 4 other transitions checked on generated clips.
+- Checks: 302 fast tests pass, 3 Remotion tests pass (`pytest -m remotion`); the one failure is `test_watch_can_leave_recordings_in_place` (Windows symlinks need Developer Mode: WinError 1314). ruff + mypy + tsc clean.
 
-## Real clips (scratch, not in git; `<scratchpad>` = /tmp/claude-0/s/492970451187/scratchpad)
-- Tuning set `<scratchpad>/tune/clips.yaml` (talkA tune, talkB held-out, crisp).
-- Stuttgart `dfa9c60e463e-v1` in `<scratchpad>/stgt/jobs` (serene, title, --length 20): `stgt/Winter_evenings_in_Stuttgart_v2.mp4` + `_cover.jpg` + `_post.txt`.
-- Full talk `f942a9d32d99-v1` in `<scratchpad>/hack/jobs` (playful, --length 30, --broll `<scratchpad>/broll`).
-- Multi-clip stand-in `89a68949189a-v1` in `<scratchpad>/multi/jobs`.
+## Real clips
+- Market clips: `inbox/split/` (Pixel, 4K HEVC, SDR full range). No HDR or shaky centre-crop clip on hand: those paths are tested on generated clips only.
 
 ## Next step
-1. User's verdicts -> MEMO -> eval checks where a note is measurable.
-2. On the user's laptop: time NVENC vs libx264 and CUDA Whisper (TASKLIST Phase 14 note).
-3. Parked, ask the user first: music, sound effects, emoji, text behind the subject (needs a segmentation model), speed ramps.
+1. User reviews the Remotion vs ffmpeg market Reels (`out/phase3/`); tune `compositor:` in style.yaml (scrim, active_scale, progress bar) from their notes.
+2. A talking-head Reel with many captions would exercise kinetic captions, keyword pops and stat cards on real speech (the market Reel has one word).
+3. Measure on a real HDR and a shaky handheld clip when the user has them.
 
 ## Open questions
-- Default branch still `claude/optimistic-bell-wuzs0p` (user to rename to `main`). Work since PR #3 is on `claude/peaceful-curie-h2vp8g`.
+- Push / PR for `phase1-visual-quality`: the user's call.
+- Remotion needs Node + `npm install` in `compositor/` on any new machine (else the ffmpeg fallback warns).

@@ -19,6 +19,7 @@ def fake_whisper(monkeypatch: pytest.MonkeyPatch) -> FakeTranscriber:
     monkeypatch.setattr(cli, "make_face_detector", lambda style: None)
     monkeypatch.setattr(cli, "make_llm", lambda style: None)  # never call a real API
     monkeypatch.setattr(cli, "make_proofreader", lambda style: None)
+    monkeypatch.setattr(cli, "make_director", lambda style: None)
     monkeypatch.setattr(cli, "make_vision", lambda style: None)
     monkeypatch.setattr(cli, "make_writer", lambda style: None)
     return fake
@@ -228,6 +229,10 @@ def test_llm_hook_goes_first_and_its_answer_is_reused(
     plan = _plan(tmp_path, job.id)
     assert plan.source == "llm" and plan.hook is not None and plan.hook.start > 3.0
     assert plan.segments[0].start == plan.hook.start
+    assert plan.cues is not None and any(c.kind == "zoom_punch" for c in plan.cues)
+    ass = (tmp_path / "jobs" / job.id / "captions.ass").read_text(encoding="utf-8")
+    pops = [c.text for c in plan.cues if c.kind == "keyword_pop"]
+    assert all(p in ass for p in pops)
     assert (tmp_path / "jobs" / job.id / "llm_pick.json").is_file()
     assert job.warnings == []
     kit = PostKit.model_validate_json((tmp_path / "jobs" / job.id / "post.json").read_text())
@@ -342,6 +347,37 @@ def test_mood_is_used_kept_on_rerun_and_switchable(
 
     assert _run(tmp_path, "--mood", "crisp", "run", str(clips["ok"])) == 0
     assert "--mood crisp run --new-version" in capsys.readouterr().out
+
+
+def test_style_overrides_are_kept_by_the_job_and_added_to_on_rerun(
+    clips: dict[str, Path], tmp_path: Path, fake_whisper: FakeTranscriber,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake_whisper.words = PAUSED
+    patch = tmp_path / "patch.yaml"
+    patch.write_text("pacing:\n  max_pause_ms: 200\ngraphics:\n  title_font_size: 80\n")
+    assert _run(tmp_path, "--job-config", str(patch), "--override", "pacing.max_pause_ms=150",
+                "run", str(clips["ok"])) == 0
+    [job] = list_jobs(tmp_path / "jobs")
+    assert job.style_patch == {"pacing": {"max_pause_ms": 150},
+                               "graphics": {"title_font_size": 80}}
+    tight = _plan(tmp_path, job.id).duration
+    assert _run(tmp_path, "--override", "pacing.max_pause_ms=2000",
+                "rerun", job.id, "--from", "plan") == 0
+    kept = load_job(tmp_path / "jobs", job.id).style_patch
+    assert kept == {"pacing": {"max_pause_ms": 2000}, "graphics": {"title_font_size": 80}}
+    assert _plan(tmp_path, job.id).duration > tight + 0.3  # the long pause is kept now
+    assert "Style overrides for" in capsys.readouterr().out
+
+
+def test_bad_override_stops_before_any_job(
+    clips: dict[str, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run(tmp_path, "--override", "pacing.max_pase_ms=1", "run", str(clips["ok"])) == 1
+    assert "pacing.max_pase_ms" in capsys.readouterr().err
+    assert _run(tmp_path, "--override", "pacing.max_pause_ms=-5", "run", str(clips["ok"])) == 1
+    assert _run(tmp_path, "--override", "nonsense", "run", str(clips["ok"])) == 1
+    assert list_jobs(tmp_path / "jobs") == []
 
 
 def test_unknown_mood_stops_before_any_job(
@@ -594,6 +630,31 @@ def test_three_clips_make_one_reel_of_the_planned_length(
     assert _run(tmp_path, "run", str(clips["ok"]), str(clips["other"]), str(clips["silent"])) == 0
     assert "Already made: talk+2" in capsys.readouterr().out
     assert _run(tmp_path, "rerun", job.id, "--from", "frame") == 0
+
+
+def test_story_arc_orders_the_clips_and_is_cached(
+    clips: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    llm = FakeLLM({"hook": [2], "build": [0], "payoff": [1], "reason": "trees first"},
+                  {"pops": [], "cards": []},  # on-screen words: none
+                  {"hook": [5], "build": [], "payoff": []}, {"pops": [], "cards": []})
+    monkeypatch.setattr(cli, "make_director", lambda style: llm)
+    videos = [str(clips["ok"]), str(clips["other"]), str(clips["silent"])]
+    assert _run(tmp_path, "run", *videos, "--brief", "start with the trees") == 0
+    [job] = list_jobs(tmp_path / "jobs")
+    assert llm.calls == 2 and "Creator's brief: start with the trees" in llm.users[0]
+    assert "[2] clip 3" in llm.users[0]
+    plan = _plan(tmp_path, job.id)
+    assert plan.segments[0].kind == "scene" and plan.segments[0].beat == "hook"
+    assert plan.segments[0].start >= 12.0 - 1e-6  # from the silent third clip
+    assert plan.segments[-1].beat == "payoff"
+    assert job.status is JobStatus.DONE and not any("story" in w for w in job.warnings)
+    assert _run(tmp_path, "rerun", job.id, "--from", "plan") == 0
+    assert llm.calls == 2  # cached
+    assert _run(tmp_path, "rerun", job.id, "--from", "plan", "--refresh-llm") == 0
+    job = load_job(tmp_path / "jobs", job.id)
+    assert any("story order didn't fit" in w for w in job.warnings)
+    assert [s.beat for s in _plan(tmp_path, job.id).segments][0] == "hook"
 
 
 def test_watch_makes_one_reel_from_a_subfolder_and_moves_it_to_done(

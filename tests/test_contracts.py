@@ -179,3 +179,40 @@ def test_motion_ranges_must_be_in_order() -> None:
         MotionStyle.model_validate({**base, "zoom_scale_min": 1.2, "zoom_scale_max": 1.1})
     with pytest.raises(ValidationError):
         MotionStyle.model_validate({**base, "drift_scale_min": 1.06, "drift_scale_max": 1.03})
+
+
+def test_older_full_style_copy_takes_a_mood_with_newer_settings(tmp_path: Path) -> None:
+    import shutil
+
+    shutil.copytree(Path("config/presets"), tmp_path / "presets")
+    shutil.copytree(Path("config/luts"), tmp_path / "luts")
+    shutil.copytree(Path("config/fonts"), tmp_path / "fonts")
+    shutil.copytree(Path("config/models"), tmp_path / "models")
+    text = Path("config/style.yaml").read_text(encoding="utf-8")
+    old = "\n".join(line for line in text.splitlines()
+                    if not line.lstrip().startswith(("lut:", "lut_strength:", "grain:")))
+    (tmp_path / "style.yaml").write_text(old, encoding="utf-8")
+    style = load_style(tmp_path / "style.yaml", mood="calm")
+    assert style.grade.lut == str(tmp_path / "luts" / "calm.cube") and style.grade.grain == 4
+
+
+def test_overrides_parse_as_yaml_and_merge_over_the_mood() -> None:
+    from reelbox.config import merge_patch, parse_override
+
+    assert parse_override("pacing.scene_max_s=14") == {"pacing": {"scene_max_s": 14}}
+    assert parse_override("captions.uppercase=false") == {"captions": {"uppercase": False}}
+    assert parse_override("grade.lut=luts/x.cube") == {"grade": {"lut": "luts/x.cube"}}
+    patch = merge_patch(parse_override("pacing.scene_max_s=14"),
+                        parse_override("pacing.scene_min_s=3"))
+    assert patch == {"pacing": {"scene_max_s": 14, "scene_min_s": 3}}
+    style = load_style(mood="calm", patch={**patch, "grade": {"grain": 0}})
+    calm = load_style(mood="calm")
+    assert (style.pacing.scene_max_s, style.pacing.scene_min_s) == (14, 3)
+    assert style.grade.grain == 0 and style.grade.temperature == calm.grade.temperature
+    for bad in ("nokey", "=3", "a..b=1"):
+        with pytest.raises(StageError):
+            parse_override(bad)
+    with pytest.raises(StageError, match="override sets .pacing.nope."):
+        load_style(patch={"pacing": {"nope": 1}})
+    with pytest.raises(StageError, match="the job's overrides has a problem"):
+        load_style(patch={"pacing": {"scene_max_s": "long"}})
