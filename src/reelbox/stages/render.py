@@ -755,33 +755,33 @@ def camera_moves(framing: Framing, segments: list[Segment], fps: float) -> list[
     return [m for m in moves if m.end > m.start]
 
 
-def peak_zoom(moves: list[CameraMove]) -> float:
-    punch = 1 + sum(m.scale_to - 1 for m in moves if m.kind == "punch")
-    drift = max([max(m.scale_from, m.scale_to) for m in moves if m.kind == "drift"],
-                default=1.0)
-    return punch * drift
-
-
-def plate_layout(framing: Framing, segments: list[Segment], fps: float, out_height: int
-                 ) -> PlateLayout:
+def plate_layout(framing: Framing, segments: list[Segment], fps: float,
+                 out_size: tuple[int, int]) -> PlateLayout:
     """The part of the clip the camera visits in this piece, scaled so the zoom-1 box is
-    `out_height` tall times the deepest zoom (never above the clip's own pixels unless the
-    box itself is smaller than the output), and the box's path over it."""
+    exactly the output size (times the largest drift, which zooms for a whole scene), and
+    the box's path over it in whole pixels. Un-zoomed frames then map plate pixels 1:1 to
+    the output: any other scale makes the browser filter (soften) every pixel. Short
+    punch-ins upscale a little instead."""
     frames = max(1, round(output_duration(segments) * fps))
     boxes = [crop_at(framing, to_source(segments, k / fps), with_zooms=False)
              for k in range(frames)]
     x0, y0 = min(b.x for b in boxes), min(b.y for b in boxes)
     x1 = max(b.x + b.width for b in boxes)
     y1 = max(b.y + b.height for b in boxes)
-    bw, bh = boxes[0].width, boxes[0].height
+    bh = boxes[0].height
     moves = camera_moves(framing, segments, fps)
-    f = min(out_height * peak_zoom(moves) / bh, max(1.0, out_height / bh))
-    pw, ph = _even((x1 - x0) * f), _even((y1 - y0) * f)
-    fx, fy = pw / (x1 - x0), ph / (y1 - y0)
-    track = [((b.x - x0) * fx, (b.y - y0) * fy) for b in boxes]
+    drift = max([max(m.scale_from, m.scale_to) for m in moves if m.kind == "drift"],
+                default=1.0)
+    out_w, out_h = out_size
+    f = out_h * drift / bh
+    box_w, box_h = out_w * drift, out_h * drift
+    pw = max(_even((x1 - x0) * f), _even(box_w + 1))
+    ph = max(_even((y1 - y0) * f), _even(box_h + 1))
+    track = [(float(min(round((b.x - x0) * f), pw - box_w)),
+              float(min(round((b.y - y0) * f), ph - box_h))) for b in boxes]
     if all(t == track[0] for t in track):
         track = track[:1]
-    return PlateLayout((x0, y0, x1 - x0, y1 - y0), (pw, ph), track, (bw * fx, bh * fy), moves)
+    return PlateLayout((x0, y0, x1 - x0, y1 - y0), (pw, ph), track, (box_w, box_h), moves)
 
 
 def libass_scale(font: Path) -> float:
@@ -887,7 +887,8 @@ def _compose(
     start = 0
     ramp_s = style.cues.ramp_s if style.cues.enabled else 0.0
     for n, ((_, part), piece) in enumerate(zip(piece_parts, pieces, strict=True)):
-        lay = plate_layout(framings[piece_parts[n][0]], part, fps, encode.height)
+        lay = plate_layout(framings[piece_parts[n][0]], part, fps,
+                           (encode.width, encode.height))
         ramp = media.ramp_for(sum(e - a for a, e in piece.segments), piece.speed, ramp_s)
         name = f"plate_{n}.mp4"
         media.render_plate(piece=piece, area=lay.area, size=lay.size, target=work / name,
@@ -1023,7 +1024,8 @@ def render(
         if composed is not None:
             media.finish_reel(video=composed, cuts=media.piece_cuts(pieces), target=target,
                               workdir=job_dir, encode=encode, fps=fps, render=audio,
-                              two_pass_loudness=not preview, voice=voice, encoder=encoder)
+                              two_pass_loudness=not preview, voice=voice, encoder=encoder,
+                              grain=style.grade.grain if style.grade.enabled else 0.0)
             return
         media.render_reel(
             pieces=pieces,

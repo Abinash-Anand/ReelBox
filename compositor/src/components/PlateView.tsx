@@ -72,6 +72,10 @@ export const PlateView: React.FC<{
   x = Math.min(Math.max(x, 0), Math.max(0, plate.width - bw));
   y = Math.min(Math.max(y, 0), Math.max(0, plate.height - bh));
   const s = width / bw;
+  // At zoom 1 the plate maps 1:1 to the frame: whole pixels keep the browser from filtering.
+  const exact = Math.abs(s - 1) < 1e-6;
+  const tx = exact ? Math.round(x) : x * s;
+  const ty = exact ? Math.round(y) : y * s;
 
   let state = NONE;
   if (plate.overlap > 0 && frame < plate.overlap) {
@@ -109,7 +113,8 @@ export const PlateView: React.FC<{
             height: plate.height,
             maxWidth: "none",
             transformOrigin: "0 0",
-            transform: `translate(${-x * s}px, ${-y * s}px) scale(${s})`,
+            transform: exact ? `translate(${-tx}px, ${-ty}px)`
+              : `translate(${-tx}px, ${-ty}px) scale(${s})`,
           }}
         />
       </AbsoluteFill>

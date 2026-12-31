@@ -69,17 +69,23 @@ def _framing(zooms: list[Zoom] | None = None) -> Framing:
 def test_plate_covers_the_camera_path_with_room_for_the_zoom() -> None:
     segs = [Segment(start=0.0, end=4.0)]
     lay = render.plate_layout(_framing([Zoom(start=1.0, end=2.0, scale=1.2, ramp_s=0.2)]),
-                              segs, 30.0, 1920)
+                              segs, 30.0, (1080, 1920))
     x, y, w, h = lay.area
     assert w > 608 and h == 1080  # wider than one box: the face moves across
     assert len(lay.track) == 120  # one box position per output frame
-    assert lay.box[1] == pytest.approx(lay.size[1], rel=0.01)  # box spans the plate's height
-    assert lay.size[1] >= 1920  # never below the output height
-    assert all(0 <= tx <= lay.size[0] - lay.box[0] + 1 for tx, _ in lay.track)
+    assert lay.box == (1080, 1920)  # zoom 1 maps plate pixels 1:1 to the output
+    assert lay.size[1] >= 1920 and lay.size[0] > 1080
+    assert all(tx == int(tx) and 0 <= tx <= lay.size[0] - 1080 for tx, _ in lay.track)
     [move] = lay.moves
     assert (move.kind, move.start, move.end, move.ramp) == ("punch", 30, 60, 6)
-    still = render.plate_layout(_framing(), segs, 30.0, 1920)
+    still = render.plate_layout(_framing(), segs, 30.0, (1080, 1920))
     assert still.moves == []
+    from reelbox.contracts import Drift
+
+    drifting = _framing().model_copy(update={"path": [], "drifts": [
+        Drift(start=0.0, end=4.0, scale_from=1.0, scale_to=1.1)]})
+    ken = render.plate_layout(drifting, segs, 30.0, (1080, 1920))
+    assert ken.box == pytest.approx((1188, 2112))  # room for the whole drift
 
 
 def test_caption_props_light_each_word_when_it_is_spoken() -> None:

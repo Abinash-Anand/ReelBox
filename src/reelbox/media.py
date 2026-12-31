@@ -840,7 +840,8 @@ def render_plate(
 ) -> Path:
     """One piece as a graded plate for the compositor: its frames in order (stabilised,
     slowed), cropped to `area` (x, y, w, h: the part the camera visits), scaled to `size`,
-    tone mapped or made bt709 limited, graded (no vignette: the compositor draws it).
+    tone mapped or made bt709 limited, graded (no vignette: the compositor draws it; no
+    grain: finish_reel adds it at output size, where the encoder can't smooth it away).
     No audio."""
     rate = frame_rate(fps)
     last = max(e for _, e in piece.segments)
@@ -853,7 +854,8 @@ def render_plate(
         take_rate = rate if piece.speed >= 1 else f"{fps / piece.speed:.6f}"
         timing = f"fps={take_rate},select='{select}',setpts=N/(({rate})*TB)"
     x, y, w, h = area
-    look = grade_filter(grade.model_copy(update={"vignette": 0.0}) if grade else None)
+    look = grade_filter(grade.model_copy(update={"vignette": 0.0, "grain": 0.0})
+                        if grade else None)
     chain = (
         "[0:v]" + (f"{piece.stabilize}," if piece.stabilize else "") + timing
         + f",crop={w}:{h}:{x}:{y},scale={size[0]}:{size[1]}:flags=lanczos"
@@ -882,7 +884,8 @@ def render_broll_plate(overlay: Overlay, target: Path, size: tuple[int, int], fp
     """A b-roll file filled to `size` and graded like the Reel: an .mp4 for a video, a .jpg
     for a photo (`target`'s suffix is set here). Returns the file made."""
     w, h = size
-    look = grade_filter(grade.model_copy(update={"vignette": 0.0}) if grade else None)
+    look = grade_filter(grade.model_copy(update={"vignette": 0.0, "grain": 0.0})
+                        if grade else None)
     fill = (f"scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos"
             f":{TO_BT709_LIMITED},crop={w}:{h},setsar=1" + (f",{look}" if look else ""))
     if overlay.photo:
@@ -914,15 +917,19 @@ def finish_reel(
     two_pass_loudness: bool,
     voice: VoiceStyle | None = None,
     encoder: str = "libx264",
+    grain: float = 0.0,
 ) -> Path:
     """The compositor's video encoded as the Reel (the project's encoder and quality, bt709
-    limited, tagged) with the clips' audio, levelled like render_reel's."""
+    limited, tagged, with the grade's grain) with the clips' audio, levelled like
+    render_reel's."""
     rate = frame_rate(fps)
     audio_args, index = _audio_inputs(cuts, 1)
     norm = _loudnorm(cuts, workdir, render, render.true_peak_db, two_pass_loudness, voice)
     graph = ";\n".join([
         f"[0:v]fps={rate},scale={encode.width}:{encode.height}:flags={encode.scale_flags}"
-        f":{TO_BT709_LIMITED},setsar=1,format=yuv420p,{BT709_PARAMS}[vout]",
+        f":{TO_BT709_LIMITED},setsar=1"
+        + (f",noise=c0s={grain:g}:c0f=t" if grain > 0 else "")
+        + f",format=yuv420p,{BT709_PARAMS}[vout]",
         _audio_chain(cuts, index, render.fade_ms / 1000, voice),
         f"[ac]{norm},aresample=48000[aout]",
     ])
